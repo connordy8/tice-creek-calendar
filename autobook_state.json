@@ -1,7 +1,5 @@
 {
-  "alerts": {
-    "watch-missed": "2026-11-22T09:47:08.525685"
-  },
+  "alerts": {},
   "bookings": {
     "cinst_11YcvdHLTnFb5rw7T": {
       "at": "2026-11-21T23:10:37.893124",
