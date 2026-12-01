@@ -34,6 +34,17 @@
       "time": "5:30 PM",
       "type": "zumba"
     },
+    "cinst_11YcvdHLTnFb5uyAX": {
+      "at": "2026-12-01T14:01:15.930711",
+      "attempts": 1,
+      "date": "2026-12-02",
+      "end": "2026-12-02T18:20",
+      "name": "Zumba",
+      "result": "booked",
+      "start": "2026-12-02T17:30",
+      "time": "5:30 PM",
+      "type": "zumba"
+    },
     "cinst_11YcvdHLTnFb5uyj5": {
       "at": "2026-11-12T01:42:49.514978",
       "attempts": 1,
