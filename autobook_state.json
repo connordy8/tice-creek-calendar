@@ -1,5 +1,7 @@
 {
-  "alerts": {},
+  "alerts": {
+    "error": "2026-12-07T08:03:07.599834"
+  },
   "bookings": {
     "cinst_11YcvdHLTnFb5rw7T": {
       "at": "2026-11-21T23:10:37.893124",
@@ -9,6 +11,18 @@
       "name": "Aqua: Aquacise",
       "result": "booked",
       "start": "2026-11-23T11:30",
+      "time": "11:30 AM",
+      "type": "aquacise"
+    },
+    "cinst_11YcvdHLTnFb5rwAW": {
+      "at": "2026-12-07T08:03:06.212544",
+      "attempts": 1,
+      "date": "2026-12-14",
+      "end": "2026-12-14T12:20",
+      "error": "\u2022 1 \u2022 for 2026-12-14 11:30 \u2022 Aqua: Aquacise, found 3",
+      "name": "Aqua: Aquacise",
+      "result": "error",
+      "start": "2026-12-14T11:30",
       "time": "11:30 AM",
       "type": "aquacise"
     },
@@ -79,6 +93,6 @@
       "type": "aquacise"
     }
   },
-  "last_watch": "2026-12-05",
+  "last_watch": "2026-12-07",
   "signin_pause": {}
 }
