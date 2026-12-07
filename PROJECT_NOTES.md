@@ -282,6 +282,7 @@ Phone reminders were previously in this repo and have been **removed** (Apr 2026
 | All workflows stopped Aug 9 2026 | GitHub disables scheduled workflows after 60 days without commits | Keep-alive step in `sync.yml` + `check-email.yml` |
 | Forwarded appointments never reached the calendar (Mar–Oct 2026) | `gcal_sync` stopped syncing the class list (where email "add" events were merged) when auto-book took over fitness | Appointments are their own category (`be0cd4`) |
 | Forwarded emails dismissed as "not relevant" (Oct 2026) | Model `claude-sonnet-4-20250514` retired (404); classifier treated API errors as "not relevant", and emails were marked read on fetch | Model → `claude-sonnet-5-5`; fetch with BODY.PEEK, mark read only after handling; API errors leave the email unread and exit 1. Recover with `check-email.yml` input `reprocess_since` |
+| Auto-book gave up on Aquacise w/ Bob (Dec 14) at the 8 AM opening: "Expected 1 row … found 3" | The aquatics schedule lists the following days below the selected one, so the same 11:30 Aquacise on later days matched too | `_class_row` keeps only rows between the class's day heading and the next one (page order) and marks the one it picked; test `test_class_row_stays_on_its_day` (runs only where Playwright is installed) |
 | Scrape failure would wipe movies/concerts | Failed scrape returned `[]`, sync deleted everything not in it | Failures return None; circuit breaker |
 
 ---

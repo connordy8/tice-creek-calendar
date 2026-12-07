@@ -730,6 +730,43 @@ def cart_verdict(text, buttons):
     return "wait", ""
 
 
+DAY_HEADING_RE = (r"^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|"
+                  r"Sunday), [A-Z][a-z]{2} \d{1,2}$")
+
+
+def _day_heading(cls):
+    """The schedule's heading for a class's day: "Monday, Dec 14"."""
+    day = _dt(cls["start_iso"])
+    return "{}, {} {}".format(day.strftime("%A"), day.strftime("%b"),
+                              day.day)
+
+
+# Given the rows matching a class's time and name, keep those under its
+# day's heading (after it, before the next day heading in page order),
+# narrow by instructor if several, and mark a single survivor.
+_PICK_DAY_ROW_JS = r"""(els, a) => {
+  const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+  const re = new RegExp(a.dayRe);
+  const heads = [...document.querySelectorAll('body *')].filter(
+    e => !e.childElementCount && re.test(norm(e.textContent)));
+  const mine = heads.filter(h => norm(h.textContent) === a.heading);
+  if (mine.length !== 1)
+    return {error: 'Expected 1 "' + a.heading + '" heading, found ' +
+                   mine.length};
+  const h0 = mine[0];
+  const follows = (x, y) =>
+    !!(x.compareDocumentPosition(y) & Node.DOCUMENT_POSITION_FOLLOWING);
+  let day = els.filter(el => follows(h0, el) && !heads.some(
+    h => h !== h0 && follows(h0, h) && follows(h, el)));
+  const onDay = day.length;
+  if (day.length > 1 && a.instructor)
+    day = day.filter(el => norm(el.innerText).toLowerCase()
+                             .includes(a.instructor));
+  if (day.length === 1) day[0].setAttribute('data-autobook-row', a.token);
+  return {count: day.length, onDay: onDay, total: els.length};
+}"""
+
+
 class Booker:
     """One browser session; books classes one at a time.
 
@@ -750,6 +787,7 @@ class Booker:
         self._pw = self._browser = self.ctx = self.page = None
         self._widget_urls = {}
         self._book_label = "Sign Up"
+        self._row_token = 0
 
     def __enter__(self):
         from playwright.sync_api import sync_playwright
@@ -856,8 +894,7 @@ class Booker:
                 cls["date"]))
         # The list is headed by the selected day ("Tuesday, Oct 20"):
         # make sure it's this class's day before trusting any row.
-        heading = "{}, {} {}".format(day.strftime("%A"), day.strftime("%b"),
-                                     day.day)
+        heading = _day_heading(cls)
         try:
             page.get_by_text(heading, exact=True).first.wait_for(
                 timeout=15000)
@@ -881,14 +918,26 @@ class Booker:
             if rows.count():
                 break
             page.wait_for_timeout(500)
-        if rows.count() > 1 and cls.get("instructor"):
-            rows = rows.filter(has_text=re.compile(
-                r"\s+".join(map(re.escape, cls["instructor"].split())),
-                re.I))
-        if rows.count() != 1:
-            raise BookingError("Expected 1 row for {} {} {}, found {}".format(
-                cls["date"], cls["time"], cls["name"], rows.count()))
-        return rows.first
+        # The list runs on past the selected day (the aquatics schedule
+        # showed the next two weeks below it, Dec 2026), so the same
+        # class on a later day matches too: keep only rows between this
+        # day's heading and the next one, then mark the one we mean so a
+        # re-render can't point the row at another day's class.
+        self._row_token += 1
+        token = str(self._row_token)
+        found = rows.evaluate_all(_PICK_DAY_ROW_JS, {
+            "dayRe": DAY_HEADING_RE, "heading": _day_heading(cls),
+            "instructor": " ".join((cls.get("instructor") or "")
+                                   .lower().split()),
+            "token": token})
+        if found.get("error"):
+            raise BookingError(found["error"])
+        if found["count"] != 1:
+            raise BookingError(
+                "Expected 1 row for {} {} {}, found {} ({} on other days)"
+                .format(cls["date"], cls["time"], cls["name"],
+                        found["count"], found["total"] - found["onDay"]))
+        return page.locator('[data-autobook-row="{}"]'.format(token))
 
     @staticmethod
     def _row_label(row):

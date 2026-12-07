@@ -165,6 +165,62 @@ def test_blank_book_button_is_the_book_button():
         pass
 
 
+SCHEDULE_HTML = """<body>
+<div><h1>Monday, Dec 14</h1></div>
+<div class="MuiGrid-container"><h6>10:00 AM</h6>
+  <h6>Aqua: Deep Water Aerobics</h6><button>Sally Gearhart</button></div>
+<div class="MuiGrid-container"><h6>11:30 AM</h6><h6>Aqua: Aquacise</h6>
+  <button>BOB HUFF</button><button class="MuiButton-contained"></button>
+</div>
+<div><h2>Wednesday, Dec 16</h2></div>
+<div class="MuiGrid-container"><h6>11:30 AM</h6><h6>Aqua: Aquacise</h6>
+  Cancelled</div>
+<div class="MuiGrid-container"><h6>11:30 AM</h6><h6>Aqua: Aquacise</h6>
+  <button>BOB HUFF</button> Full</div>
+<div><h2>Friday, Dec 18</h2></div>
+<div class="MuiGrid-container"><h6>11:30 AM</h6><h6>Aqua: Aquacise</h6>
+  <button>BOB HUFF</button> Full</div>
+<div class="MuiGrid-container"><h6>11:30 AM</h6><h6>Aqua: Aquacise</h6>
+  <button>BOB HUFF</button> Full</div>
+</body>"""
+
+
+def test_class_row_stays_on_its_day():
+    # Dec 2026: the aquatics schedule lists the following days below the
+    # selected one, and the same 11:30 Aquacise on later days made the
+    # bot find 3 rows and give up at the 8 AM opening.
+    try:
+        import playwright  # noqa: F401
+    except ImportError:
+        return  # no browser here (CI runs the rule tests before installing it)
+    try:
+        booker = ab.Booker().__enter__()
+    except Exception:
+        return  # browser not installed
+    try:
+        booker.page.set_content(SCHEDULE_HTML)
+
+        def row(date):
+            return booker._class_row(cls("Aqua: Aquacise", date=date,
+                                         time="11:30", instructor="BOB HUFF"))
+
+        mon = row("2026-12-14")
+        assert mon.count() == 1
+        assert mon.locator("button.MuiButton-contained").count() == 1
+        # Two on Wednesday: the cancelled one has no instructor
+        wed = row("2026-12-16")
+        assert wed.count() == 1 and "Full" in wed.inner_text()
+        for date, why in [("2026-12-18", "found 2"),        # same day twice
+                          ("2026-12-15", "heading, found 0")]:  # not listed
+            try:
+                row(date)
+                assert False, date
+            except ab.BookingError as e:
+                assert why in str(e), str(e)
+    finally:
+        booker.__exit__(None, None, None)
+
+
 def test_day_before_is_due():
     assert plan([cls(date=TOMORROW, reg=3)])
 
