@@ -2,7 +2,7 @@ name: Sync Tice Creek Schedule
 
 on:
   # Every 3 hours, 6 AM - 9 PM Pacific, so class availability ("sign up
-  # · 4 left", "FULL · waitlist") stays fresh. Sign-up windows open at
+  # · 4 left", "FULL online · call for a spot") stays fresh. Sign-up windows open at
   # 8 AM, so the 9 AM run flips "sign-up opens ..." to "sign up".
   # UTC hours below are PDT; in PST everything shifts an hour earlier.
   schedule:

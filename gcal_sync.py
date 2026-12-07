@@ -173,11 +173,32 @@ def _class_display_name(cls, config):
     return cls.get("display_name") or name
 
 
-def class_status(cls, now):
+AUTOBOOK_LATER = "Not enrolled yet, will try to auto-book the day before"
+FULL_ONLINE = "FULL online · call for a spot"
+
+
+def autobooks_later(cls, rules, now):
+    """Will autobook.py try for this class the day before, that day still
+    to come? (One of its classes, not before its earliest hour, booking
+    switched on.) Only a try: the day's limit, clashes and a free spot
+    are decided then, so the wording mustn't promise a booking."""
+    if not rules or not rules.get("enabled", True):
+        return False
+    from autobook import class_type
+    if not class_type(cls, rules):
+        return False
+    start = datetime.fromisoformat(cls["start_iso"])
+    window = now.date() + timedelta(days=rules["book_days_ahead"])
+    return start.hour >= rules["earliest_hour"] and start.date() > window
+
+
+def class_status(cls, now, rules=None):
     """(short title tag, enrolled line) for a class's sign-up state.
 
     Classes Beth booked herself aren't listed at all (her own calendar
     entry stands in), so a listed class is enrolled only if we booked it.
+    rules: autobook.py's, so a class the bot will try for says so and
+    Beth doesn't sign up for it days early herself.
     """
     cap = cls.get("capacity", 0)
     left = cap - cls.get("registered", 0)
@@ -195,18 +216,23 @@ def class_status(cls, now):
                else "sign up")
     else:
         # Full for online sign-up only: Tice Creek keeps ~30% of spots
-        # for phone/walk-in sign-ups, and she can stand by for no-shows
-        tag = "Full online: call to confirm"
-    return (tag, "Not enrolled")
+        # for phone/walk-in sign-ups, and she can stand by for no-shows.
+        # Lead with FULL and say "for a spot": "call to confirm" read as
+        # "you're booked, just confirm it" (Dec 2026).
+        tag = FULL_ONLINE
+    # The bot never waitlists, so a full class only gets booked if a spot
+    # frees up: don't let "will try" put her off calling for it
+    later = tag != FULL_ONLINE and autobooks_later(cls, rules, now)
+    return (tag, AUTOBOOK_LATER if later else "Not enrolled")
 
 
-def build_class_event(cls, config, now):
+def build_class_event(cls, config, now, rules=None):
     start = datetime.fromisoformat(cls["start_iso"])
     dur = cls.get("duration_minutes") or config.get(
         "default_class_duration_minutes", 45)
     end = start + timedelta(minutes=dur)
     early = config.get("early_start_minutes", 0)
-    tag, enrolled = class_status(cls, now)
+    tag, enrolled = class_status(cls, now, rules)
     aquatic = cls.get("is_aquatics")
     emoji = "\U0001f3ca" if aquatic else "\U0001f3cb️"
     name = _class_display_name(cls, config)
@@ -460,17 +486,26 @@ def sync_to_google_calendar(classes, movies, concerts, config,
     desired_upcoming = {}  # category -> count of future desired events
     reconcile = set()     # categories whose source succeeded
 
+    rules = None
+    if classes is not None:
+        from autobook import booked_class_ids, load_rules
+        ours = booked_class_ids()
+        for c in classes:
+            c["autobooked"] = c.get("mindbody_id") in ours
+        try:
+            rules = load_rules()
+        except Exception as e:
+            # autobook.py stops booking on a bad config too, so don't
+            # tell Beth it'll book anything
+            log.warning("  Couldn't read the autobook rules: {}".format(e))
+
     builders = [
-        ("classes", classes, lambda c: build_class_event(c, config, now)),
+        ("classes", classes,
+         lambda c: build_class_event(c, config, now, rules)),
         ("movies", movies, lambda m: build_movie_event(m, config)),
         ("concerts", concerts, lambda c: build_concert_event(c, config)),
         ("appointments", appointments, build_manual_event),
     ]
-    if classes is not None:
-        from autobook import booked_class_ids
-        ours = booked_class_ids()
-        for c in classes:
-            c["autobooked"] = c.get("mindbody_id") in ours
     for cat, items, build_fn in builders:
         if cat == "classes" and items is not None:
             mine = [c for c in items if _beth_already_has(c, others)]

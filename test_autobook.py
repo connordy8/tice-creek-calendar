@@ -581,8 +581,40 @@ def test_gcal_listing_shows_booked():
     assert "sign up" in tag and line == "Not enrolled"
     for full in [cls(reg=25, bookable=False),
                  dict(cls(reg=30, bookable=False), waitlistable=True)]:
-        assert gcal_sync.class_status(full, NOW)[0] == \
-            "Full online: call to confirm"
+        tag, line = gcal_sync.class_status(full, NOW)
+        assert tag == gcal_sync.FULL_ONLINE and line == "Not enrolled"
+        # Nothing about a full class may read as a booking
+        assert "FULL" in tag and "confirm" not in tag.lower()
+
+    # A class the bot will try for the day before says so, so Beth
+    # doesn't sign up for it days early herself
+    later = gcal_sync.AUTOBOOK_LATER
+    not_open = dict(cls("Aqua:  Aquacise", date=LATER, instructor="Bob Huff",
+                        bookable=False), booking_opens="2026-10-20T08:00")
+    for c in [cls(date=LATER), not_open]:
+        assert gcal_sync.class_status(c, NOW, RULES)[1] == later, c["name"]
+    # ...but not when it's already full online: the bot never waitlists,
+    # so calling is her way in
+    tag, line = gcal_sync.class_status(
+        cls("UJAM and Stretch", date=LATER, reg=35, bookable=False),
+        NOW, RULES)
+    assert tag == gcal_sync.FULL_ONLINE and line == "Not enrolled"
+    _, body = gcal_sync.build_class_event(cls(date=LATER), {}, NOW, RULES)
+    assert body["description"].splitlines()[1] == later
+    # Everything else is just "Not enrolled"
+    for c, rules in [
+            (cls("Aquacise", date=LATER, instructor="Ann Lee"), RULES),
+            (cls(date=LATER, time="10:30"), RULES),        # before 11 AM
+            (cls("Let's Stretch", date=LATER), RULES),     # not auto-booked
+            (cls(), RULES),                     # tomorrow: the bot's had
+                                                # its go, or will soon
+            (cls(date=LATER), dict(RULES, enabled=False)),
+            (cls(date=LATER), None)]:                       # rules unreadable
+        assert gcal_sync.class_status(c, NOW, rules)[1] == "Not enrolled", \
+            (c["name"], c["date"], c["time"])
+    club = cls("CLUB: Zumba", date=LATER, cap=0, club=True)
+    assert gcal_sync.class_status(club, NOW, RULES)[1] == \
+        "Drop-in, no sign-up needed"
 
 
 def main():
