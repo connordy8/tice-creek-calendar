@@ -3,10 +3,12 @@
 
 Runs the normal sync logic as a dry run (read-only credentials, every
 write intercepted) to see what it *would* change, then checks the
-calendar against the booking rules. Emails Connor the report and prints it to the (public) Actions
-log with the names of Beth's own events blanked out.
+calendar against the booking rules. Prints the report to the (public)
+Actions log with the names of Beth's own events blanked out. Emails
+Connor only if --email is passed (off by default: Connor asked for no
+audit emails).
 
-  python calendar_audit.py [--days 14] [--no-email]
+  python calendar_audit.py [--days 14] [--email]
 """
 
 import argparse
@@ -308,6 +310,7 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.WARNING)
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=int, default=14)
-    ap.add_argument("--no-email", action="store_true")
+    ap.add_argument("--email", action="store_true",
+                    help="also email Connor the report (off by default)")
     a = ap.parse_args()
-    sys.exit(audit(a.days, not a.no_email))
+    sys.exit(audit(a.days, a.email))
