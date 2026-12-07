@@ -21,8 +21,8 @@ from google.oauth2 import service_account
 from googleapiclient.discovery import build
 
 import gcal_sync
-from gcal_sync import (ALL_PREFIXES, CLASS_EVENT_PREFIX, PACIFIC,
-                       _event_start, _sig_words)
+from gcal_sync import (ALL_PREFIXES, AUTOBOOK_LATER, CLASS_EVENT_PREFIX,
+                       PACIFIC, _event_start, _sig_words)
 
 log = logging.getLogger("calendar_audit")
 
@@ -195,7 +195,8 @@ def audit(days, send):
     for c in classes:
         lines = (c.get("description") or "").splitlines()
         ok = (len(lines) >= 2 and lines[1] in (
-            "Enrolled", "Not enrolled", "Drop-in, no sign-up needed")
+            "Enrolled", "Not enrolled", "Drop-in, no sign-up needed",
+            AUTOBOOK_LATER)
               and all(l.startswith("Note: ") for l in lines[2:]))
         if not ok:
             issues.append("Description not in the simple format: {} {}"
