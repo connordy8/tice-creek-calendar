@@ -188,6 +188,9 @@ def normalize(raw, label):
 
     return {
         "mindbody_id": raw.get("id", ""),
+        # The kind of class to Mindbody (every Aquacise session shares
+        # one): what "can't be purchased online" applies to
+        "service_id": raw.get("classServiceId") or "",
         "source": label,
         "name": name,
         "raw_name": name,
@@ -208,7 +211,11 @@ def normalize(raw, label):
         "cancelled": bool(raw.get("cancelled")),
         "waitlistable": bool(raw.get("waitlistable")),
         "bookable": bool(raw.get("bookable")),
-        "bookable_online": bool(raw.get("isBookableOnline")),
+        # None if Mindbody stops sending it: only an explicit False means
+        # "book by phone or in studio"
+        "bookable_online": (bool(raw["isBookableOnline"])
+                            if raw.get("isBookableOnline") is not None
+                            else None),
         "booking_opens": _ts("bookingWindowStart"),
         "booking_closes": _ts("bookingWindowEnd"),
         "is_club": is_club,

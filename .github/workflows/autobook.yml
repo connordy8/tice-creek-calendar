@@ -13,15 +13,23 @@ name: Auto-Book Beth's Classes
 # starts between 3:00 and 8:40 AM Pacific stays up and keeps watching
 # until 8:40 (every 20s from 7:40), because sign-ups open at 8 AM and
 # the popular classes fill within minutes. Runs that queue behind it
-# just do a normal check afterwards.
+# just do a normal check afterwards. Every workflow ends with
+# keep_running.py, which starts this one (mode "auto") when GitHub has
+# dropped its runs, so any run of anything can bring the watch up.
+#
+# Nothing emails anyone: problems go in autobook_state.json's
+# "problems" (calendar_audit.py lists them), and runs stay green unless
+# the state file itself is unreadable.
 
 on:
   schedule:
     # Every 10 min, ~6 AM - 10 PM Pacific (UTC hours; PST shifts an
     # hour earlier). Off the :00 marks, which GitHub drops most often.
     - cron: "4,14,24,34,44,54 13-23,0-5 * * *"
-    # Early-morning starts for the 8 AM watch (3-5 AM PDT / 2-4 AM PST)
-    - cron: "9,29,49 10-12 * * *"
+    # Extra starts for the 8 AM watch, every 5 min 3-8 AM PST (4-9 AM
+    # PDT): GitHub drops most of them, so the more the better
+    - cron: "1,6,11,16,21,26,31,36,41,46,51,56 11-15 * * *"
+    - cron: "9,29,49 10 * * *"   # 3 AM PDT
 
   # Code/config changes: run the rule tests and a check (never books)
   push:
@@ -40,9 +48,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "dry-run: go as far as Mindbody's 'Confirm booking' without pressing it (emails screenshots). book: book what's due now. (Between 3:00 and 8:40 AM a manual run waits for the morning watch and may be replaced by a scheduled one.)"
+        description: "dry-run: go as far as Mindbody's 'Confirm booking' without pressing it (see the log). book: book what's due now. auto: whatever a scheduled run would do (the morning watch, or check then book); keep_running.py uses this. (Between 3:00 and 8:40 AM a manual run waits for the morning watch and may be replaced by a scheduled one.)"
         type: choice
-        options: [dry-run, book]
+        options: [dry-run, book, auto]
         default: dry-run
       class_id:
         description: "Dry run on this Mindbody class id (cinst_...) instead of the first due class"
@@ -51,7 +59,7 @@ on:
 
 permissions:
   contents: write   # commit autobook_state.json
-  actions: write    # keep-alive + refresh the calendar after a booking
+  actions: write    # keep_running.py + refresh the calendar after a booking
 
 concurrency:
   group: autobook
@@ -60,6 +68,8 @@ concurrency:
 env:
   TZ: America/Los_Angeles
   PLAYWRIGHT_VERSION: "1.64.0"
+  # A scheduled run, or one keep_running.py started in its place
+  SCHEDULED: ${{ github.event_name == 'schedule' || inputs.mode == 'auto' }}
 
 jobs:
   autobook:
@@ -107,51 +117,32 @@ jobs:
         id: mode
         run: |
           now=$((10#$(date +%H%M)))
-          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ $now -ge 300 ] && [ $now -lt 840 ]; then
+          if [ "$SCHEDULED" = true ] && [ $now -ge 300 ] && [ $now -lt 840 ]; then
             echo "watch=true" >> "$GITHUB_OUTPUT"
             echo "Morning run: watching until 8:40 AM"
           fi
 
-      # GitHub disables scheduled workflows after 60 days without
-      # commits. Each of these re-enables the others, but leaves alone
-      # any workflow someone turned off by hand.
-      - name: Keep scheduled workflows alive
-        if: steps.mode.outputs.watch == 'true'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for wf in sync.yml check-email.yml autobook.yml; do
-            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf" --jq .state 2>/dev/null || echo unknown)
-            case "$state" in
-              active|disabled_inactivity)
-                gh workflow enable "$wf" --repo "$GITHUB_REPOSITORY" || echo "couldn't enable $wf" ;;
-              *) echo "$wf: state '$state'; leaving it alone" ;;
-            esac
-          done
-
+      # Push runs only check (they never book)
       - name: Check what's due
         id: check
-        if: steps.mode.outputs.watch != 'true' && github.event_name != 'workflow_dispatch'
+        if: steps.mode.outputs.watch != 'true' && (env.SCHEDULED == 'true' || github.event_name == 'push')
         timeout-minutes: 20
         env:
           GOOGLE_SERVICE_ACCOUNT_KEY: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_KEY }}
           GOOGLE_CALENDAR_ID: ${{ secrets.GOOGLE_CALENDAR_ID }}
-          CALENDAR_EMAIL_PASSWORD: ${{ secrets.CALENDAR_EMAIL_PASSWORD }}
-          GH_TOKEN: ${{ github.token }}   # to check the sync is running
         run: python autobook.py --check
 
-      # Book on schedule runs when something's due even if the check
-      # step went red (it only does that when an alert email failed);
-      # never after failed tests (the check is then skipped: no targets).
-      # A failed install doesn't turn every run red: the booking step
-      # then fails to start the browser and emails Connor (once a day)
+      # Book on scheduled runs when something's due even if the check
+      # step went red; never after failed tests (the check is then
+      # skipped: no targets). A failed install doesn't turn every run
+      # red: the booking step then fails to start the browser, which
+      # the bot notes as a problem.
       - name: Install browser
         continue-on-error: true
         if: >-
-          (!cancelled() && github.event_name == 'schedule' &&
+          (!cancelled() && env.SCHEDULED == 'true' &&
            (steps.mode.outputs.watch == 'true' || steps.check.outputs.targets != '')) ||
-          (success() && github.event_name == 'workflow_dispatch')
+          (success() && github.event_name == 'workflow_dispatch' && env.SCHEDULED != 'true')
         timeout-minutes: 15
         run: |
           for i in 1 2 3; do
@@ -169,31 +160,39 @@ jobs:
           MINDBODY_PASSWORD: ${{ secrets.MINDBODY_PASSWORD }}
           GOOGLE_SERVICE_ACCOUNT_KEY: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_KEY }}
           GOOGLE_CALENDAR_ID: ${{ secrets.GOOGLE_CALENDAR_ID }}
-          CALENDAR_EMAIL_PASSWORD: ${{ secrets.CALENDAR_EMAIL_PASSWORD }}
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}   # live_rules: was it switched off?
         run: python autobook.py --watch
 
       - name: Book
         if: >-
-          (!cancelled() && github.event_name == 'schedule' &&
+          (!cancelled() && env.SCHEDULED == 'true' &&
            steps.mode.outputs.watch != 'true' && steps.check.outputs.targets != '') ||
-          (success() && github.event_name == 'workflow_dispatch')
+          (success() && github.event_name == 'workflow_dispatch' && env.SCHEDULED != 'true')
         timeout-minutes: 30
         env:
           MINDBODY_EMAIL: ${{ secrets.MINDBODY_EMAIL }}
           MINDBODY_PASSWORD: ${{ secrets.MINDBODY_PASSWORD }}
           GOOGLE_SERVICE_ACCOUNT_KEY: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_KEY }}
           GOOGLE_CALENDAR_ID: ${{ secrets.GOOGLE_CALENDAR_ID }}
-          CALENDAR_EMAIL_PASSWORD: ${{ secrets.CALENDAR_EMAIL_PASSWORD }}
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.mode != 'book' && '--dry-run' || '' }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'dry-run' && '--dry-run' || '' }}
           CLASS_ID: ${{ inputs.class_id }}
         run: python autobook.py $DRY_RUN ${CLASS_ID:+--class-id "$CLASS_ID"}
 
-      # Screenshots of Beth's account are emailed to Connor, never
-      # uploaded: artifacts and logs on a public repo are world-readable.
+      # No screenshots or artifacts: logs and artifacts on a public repo
+      # are world-readable (the log masks her details)
       - name: Commit booking state and refresh the calendar
         if: always()
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash autobook_push_state.sh
+
+      # Restart whatever GitHub's scheduler has dropped (and keep the
+      # workflows enabled): see keep_running.py
+      - name: Keep the workflows running
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python keep_running.py

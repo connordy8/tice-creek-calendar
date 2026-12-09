@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: read
+  actions: read   # the report's workflow-health section
 
 env:
   TZ: America/Los_Angeles
@@ -30,4 +31,5 @@ jobs:
         env:
           GOOGLE_SERVICE_ACCOUNT_KEY: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_KEY }}
           GOOGLE_CALENDAR_ID: ${{ secrets.GOOGLE_CALENDAR_ID }}
+          GH_TOKEN: ${{ github.token }}
         run: python calendar_audit.py --days "${{ inputs.days }}"

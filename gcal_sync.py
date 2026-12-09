@@ -175,6 +175,9 @@ def _class_display_name(cls, config):
 
 AUTOBOOK_LATER = "Not enrolled yet, will try to auto-book the day before"
 FULL_ONLINE = "FULL online · call for a spot"
+# Mindbody won't let her book this kind of class online ("Please call
+# to schedule": Aquacise, Dec 2026), or the class is phone-only
+CALL_TO_SIGN_UP = "call to sign up"
 
 
 def autobooks_later(cls, rules, now):
@@ -199,21 +202,27 @@ def class_status(cls, now, rules=None):
     entry stands in), so a listed class is enrolled only if we booked it.
     rules: autobook.py's, so a class the bot will try for says so and
     Beth doesn't sign up for it days early herself.
+    A class she has to phone for ("phone_only": Mindbody told the bot to
+    call for that kind of class; or Mindbody marks the session itself
+    not bookable online) says so, and never promises an auto-book.
     """
     cap = cls.get("capacity", 0)
     left = cap - cls.get("registered", 0)
     opens = cls.get("booking_opens")
     opens_dt = datetime.fromisoformat(opens) if opens else None
+    phone = cls.get("phone_only") or cls.get("bookable_online") is False
 
     if cls.get("autobooked"):
         return ("\u2705 booked", "Enrolled")
     if cls.get("is_club") or cap <= 0:
         return ("drop-in", "Drop-in, no sign-up needed")
     if opens_dt and now < opens_dt:
-        tag = "sign-up opens {}".format(opens_dt.strftime("%a"))
+        tag = "{}sign-up opens {}".format("phone " if phone else "",
+                                          opens_dt.strftime("%a"))
     elif cls.get("bookable"):
-        tag = ("sign up · {} left".format(left) if 0 < left <= cap
-               else "sign up")
+        tag = CALL_TO_SIGN_UP if phone else "sign up"
+        if 0 < left <= cap:
+            tag += " · {} left".format(left)
     else:
         # Full for online sign-up only: Tice Creek keeps ~30% of spots
         # for phone/walk-in sign-ups, and she can stand by for no-shows.
@@ -222,7 +231,8 @@ def class_status(cls, now, rules=None):
         tag = FULL_ONLINE
     # The bot never waitlists, so a full class only gets booked if a spot
     # frees up: don't let "will try" put her off calling for it
-    later = tag != FULL_ONLINE and autobooks_later(cls, rules, now)
+    later = tag != FULL_ONLINE and not phone and \
+        autobooks_later(cls, rules, now)
     return (tag, AUTOBOOK_LATER if later else "Not enrolled")
 
 
@@ -488,10 +498,13 @@ def sync_to_google_calendar(classes, movies, concerts, config,
 
     rules = None
     if classes is not None:
-        from autobook import booked_class_ids, load_rules
+        from autobook import (booked_class_ids, load_rules,
+                              phone_only_services, service_key)
         ours = booked_class_ids()
+        phone = phone_only_services()
         for c in classes:
             c["autobooked"] = c.get("mindbody_id") in ours
+            c["phone_only"] = service_key(c) in phone
         try:
             rules = load_rules()
         except Exception as e:

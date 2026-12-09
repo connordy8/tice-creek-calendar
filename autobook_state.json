@@ -1,16 +1,12 @@
 {
-  "alerts": {
-    "error": "2026-12-09T08:03:52.959737"
-  },
   "bookings": {
     "cinst_11YcvdHLTnFb5iig6": {
       "at": "2026-12-09T08:03:51.343650",
       "attempts": 1,
       "date": "2026-12-16",
       "end": "2026-12-16T12:20",
-      "error": "Sign Up \u2022 \u2022 to a booking cart",
       "name": "Aqua: Aquacise",
-      "result": "error",
+      "result": "phone-only",
       "start": "2026-12-16T11:30",
       "time": "11:30 AM",
       "type": "aquacise"
@@ -106,5 +102,14 @@
     }
   },
   "last_watch": "2026-12-09",
+  "phone_only": {
+    "csvc_11YcvdHLTnFb3spe9": {
+      "checked": "2026-12-09T08:03:52",
+      "name": "Aqua: Aquacise",
+      "since": "2026-12-09T08:03:52",
+      "status": "phone-only"
+    }
+  },
+  "problems": {},
   "signin_pause": {}
 }

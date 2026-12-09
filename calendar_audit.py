@@ -2,20 +2,20 @@
 """Read-only audit of Beth's Google Calendar.
 
 Runs the normal sync logic as a dry run (read-only credentials, every
-write intercepted) to see what it *would* change, then checks the
-calendar against the booking rules. Prints the report to the (public)
-Actions log with the names of Beth's own events blanked out. Emails
-Connor only if --email is passed (off by default: Connor asked for no
-audit emails).
+write intercepted) to see what it *would* change, checks the calendar
+against the booking rules, and lists the problems the auto-booker noted
+in autobook_state.json. Prints the report to the (public) Actions log
+and the run's summary page, with the names of Beth's own events blanked
+out. Never emails, and always exits 0 (a red run would make GitHub email
+Connor, who asked for no emails): read the report.
 
-  python calendar_audit.py [--days 14] [--email]
+  python calendar_audit.py [--days 14]
 """
 
 import argparse
 import json
 import logging
 import os
-import sys
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
@@ -136,7 +136,77 @@ def simulate_sync(svc):
     return sink, errs
 
 
-def audit(days, send):
+# notify.send_alert's annotation title
+ALERT_TITLE = "Calendar problem"
+# Workflows that should be running on their own, and how long a gap
+# (hours) is worth a look even after keep_running.py's restarts
+WATCHED = {"autobook.yml": 6, "sync.yml": 8, "check-email.yml": 6}
+
+
+def workflow_health(now, repo=None):
+    """(issues, notes) about the scheduled workflows: when each last ran,
+    and in the last day, steps that failed (failures don't turn runs red,
+    since a red run would make GitHub email Connor) and problems flagged
+    by notify.send_alert (e.g. a forwarded email that needs a person to
+    look at it). Needs the gh CLI."""
+    import subprocess
+    repo = repo or os.environ.get("GITHUB_REPOSITORY",
+                                  "connordy8/tice-creek-calendar")
+    gh = lambda *a: json.loads(subprocess.run(
+        ["gh"] + list(a), check=True, timeout=60, capture_output=True,
+        text=True).stdout)
+    issues, notes = [], []
+    for wf, gap in WATCHED.items():
+        try:
+            runs = gh("run", "list", "--repo", repo, "--workflow", wf, "-L",
+                      "50", "--json", "databaseId,createdAt,status,conclusion")
+        except Exception as e:
+            notes.append("{}: couldn't list runs ({})".format(
+                wf, type(e).__name__))
+            continue
+        ran = [r for r in runs if r.get("conclusion") not in (
+            "cancelled", "skipped", "startup_failure")]
+        if not ran:
+            issues.append("{} has no recent runs".format(wf))
+            continue
+        last = datetime.fromisoformat(ran[0]["createdAt"].replace(
+            "Z", "+00:00")).astimezone(PACIFIC).replace(tzinfo=None)
+        line = "{} last ran {}".format(wf, last.strftime("%a %-I:%M %p"))
+        (issues if now - last > timedelta(hours=gap) and 7 <= now.hour < 22
+         else notes).append(line)
+        failed, flagged = defaultdict(int), defaultdict(int)
+        for r in ran:
+            when = datetime.fromisoformat(r["createdAt"].replace(
+                "Z", "+00:00")).astimezone(PACIFIC).replace(tzinfo=None)
+            if now - when > timedelta(hours=24):
+                continue
+            try:
+                jobs = gh("api", "repos/{}/actions/runs/{}/jobs".format(
+                    repo, r["databaseId"]))
+            except Exception:
+                continue
+            for job in jobs.get("jobs", []):
+                for st in job.get("steps", []):
+                    if st.get("conclusion") == "failure":
+                        failed[st["name"]] += 1
+                try:
+                    notes_ = gh("api", "repos/{}/check-runs/{}/annotations"
+                                .format(repo, job["id"]))
+                except Exception:
+                    continue
+                for a in notes_:
+                    if a.get("title") == ALERT_TITLE:
+                        flagged[a.get("message", "?")[:80]] += 1
+        for step, n in sorted(failed.items()):
+            issues.append("{}: step '{}' failed in {} run(s) in the last "
+                          "24 h".format(wf, step, n))
+        for what, n in sorted(flagged.items()):
+            issues.append("{}: '{}' flagged in {} run(s) in the last 24 h "
+                          "(details in the run log)".format(wf, what, n))
+    return issues, notes
+
+
+def audit(days):
     import autobook
 
     svc = readonly_service()
@@ -147,10 +217,26 @@ def audit(days, send):
     classes = [i for i in ours if i["id"].startswith(CLASS_EVENT_PREFIX)]
     beths = [i for i in items if not i.get("id", "").startswith(ALL_PREFIXES)
              and i.get("start", {}).get("dateTime")]
-    state = autobook.load_state()["bookings"]
+    full_state = autobook.load_state()
+    state = full_state["bookings"]
     rules = autobook.load_rules()
 
-    issues, notes = [], []
+    issues, notes = workflow_health(now)
+
+    # 0. What the auto-booker noted (it keeps going and fixes what it
+    #    can; these need a look)
+    for key, p in sorted(autobook.open_problems(full_state).items(),
+                         key=lambda kv: kv[1].get("last", "")):
+        issues.append("Auto-booker: {} ({}x, {} to {})".format(
+            p.get("message", key), p.get("count", 1), p.get("first", "?"),
+            p.get("last", "?")))
+    for p in full_state["phone_only"].values():
+        if p.get("status") == "phone-only":
+            notes.append(
+                "Mindbody says to call for {} (since {}): her calendar "
+                "says to call; the bot tries online again every {} days"
+                .format(p.get("name"), p.get("since", "?")[:10],
+                        autobook.PHONE_ONLY_RECHECK_DAYS))
 
     # 1. Would the sync change anything? (calendar drifted from source)
     writes, errs = simulate_sync(svc)
@@ -186,7 +272,7 @@ def audit(days, send):
                           .format(_when(c), c["summary"]))
     pending = {k: v for k, v in state.items()
                if v.get("result") in ("maybe-booked", "failed", "error",
-                                      "blocked", "unavailable")
+                                      "blocked", "unavailable", "phone-only")
                and v.get("start", "") >= now.isoformat()[:16]}
     for rec in pending.values():
         notes.append("Booking attempt '{}' ({}x): {} {} {}{}".format(
@@ -298,19 +384,16 @@ def audit(days, send):
           "problems: {}  fyi: {}".format(len(items), len(ours), len(classes),
                                           len(booked), len(issues),
                                           len(notes)))
-    if send:
-        from notify import send_email
-        send_email("Beth calendar audit: {}".format(
-            "{} problem(s)".format(len(issues)) if issues else "all good"),
-            report)
-    return 1 if issues else 0
+    summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_file:
+        with open(summary_file, "a") as f:
+            f.write("```\n{}\n```\n".format(safe))
+    return len(issues)
 
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.WARNING)
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=int, default=14)
-    ap.add_argument("--email", action="store_true",
-                    help="also email Connor the report (off by default)")
     a = ap.parse_args()
-    sys.exit(audit(a.days, a.email))
+    audit(a.days)

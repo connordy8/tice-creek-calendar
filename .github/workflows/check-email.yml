@@ -21,7 +21,7 @@ on:
 
 permissions:
   contents: write
-  actions: write    # keep-alive + trigger sync after new events
+  actions: write    # keep_running.py + trigger sync after new events
 
 # Prevent overlapping with sync workflow (both push to same repo)
 concurrency:
@@ -40,22 +40,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # See sync.yml: GitHub disables scheduled workflows after 60 days
-      # without commits. Each workflow keeps the other alive.
-      - name: Keep scheduled workflows alive
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for wf in sync.yml check-email.yml autobook.yml; do
-            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf" --jq .state 2>/dev/null || echo unknown)
-            case "$state" in
-              active|disabled_inactivity)
-                gh workflow enable "$wf" --repo "$GITHUB_REPOSITORY" || echo "couldn't enable $wf" ;;
-              *) echo "$wf: state '$state'; leaving it alone" ;;
-            esac
-          done
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -65,7 +49,11 @@ jobs:
       - name: Install dependencies
         run: pip install pyyaml anthropic
 
+      # A failure shows on the step, but the run stays green (a red run
+      # makes GitHub email Connor, who asked for no emails):
+      # calendar_audit.py lists failed steps
       - name: Check email for calendar updates
+        continue-on-error: true
         env:
           CALENDAR_EMAIL: bethcalendarupdate@gmail.com
           CALENDAR_EMAIL_PASSWORD: ${{ secrets.CALENDAR_EMAIL_PASSWORD }}
@@ -93,3 +81,15 @@ jobs:
             # kick the calendar sync explicitly.
             gh workflow run sync.yml --repo "$GITHUB_REPOSITORY" || echo "couldn't trigger sync"
           fi
+
+      # Restart whatever GitHub's scheduler has dropped, and keep the
+      # workflows enabled (GitHub disables scheduled workflows after 60
+      # days without commits: that happened in Aug 2026 and nothing
+      # synced for two months). See keep_running.py.
+      - name: Keep the workflows running
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python keep_running.py

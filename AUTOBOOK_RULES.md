@@ -44,11 +44,16 @@ Never sign her up for anything else.
 - Never join a waitlist.
 - Never cancel a booking.
 - Never sign her up for drop-in classes (like "Zumba Club"); those don't need sign-up.
-- If the sign-up asks for anything unexpected (payment, a waiver, a pass to choose), stop and tell Connor instead of guessing.
+- If the sign-up asks for anything unexpected (payment, a waiver, a pass to choose), stop and note it instead of guessing.
 
-## Tell Connor
+## When something goes wrong
 
-Email Connor if a sign-up fails, if it's unclear whether it went through, or if the bot can't sign in. Don't keep retrying a password that Mindbody rejects, because that could lock Beth's account.
+Don't email anyone (Connor, Dec 2026: "stop sending me emails. Do the checks yourself"). Fix what the bot can by itself, and note the rest where the calendar check (`calendar_audit.py`) lists it:
+
+- A sign-up that fails is retried a few times.
+- If it's unclear whether a sign-up went through, check on Mindbody, and never book it twice.
+- If Mindbody says to call for a class, her calendar says "call to sign up", and the bot tries online again every few days.
+- Don't keep retrying a password that Mindbody rejects, because that could lock Beth's account.
 
 ## On her calendar
 

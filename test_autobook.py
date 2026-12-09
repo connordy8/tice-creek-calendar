@@ -64,7 +64,8 @@ def cls(name="Zumba", date=TOMORROW, time="13:00", minutes=50, cap=25,
 
 
 def state(**bookings):
-    return {"bookings": dict(bookings), "alerts": {}, "signin_pause": {}}
+    return {"bookings": dict(bookings), "problems": {}, "phone_only": {},
+            "signin_pause": {}}
 
 
 def booked(c, result="booked", ctype=None):
@@ -158,11 +159,8 @@ def test_blank_book_button_is_the_book_button():
     assert booker._row_state("Full") == "unavailable"
     booker._book_label = "Sign Up"
     assert booker._row_state("Sign Up") == "book"
-    try:
-        booker._row_state("")
-        assert False, "a blank button must not count as Sign Up"
-    except ab.BookingError:
-        pass
+    # a blank button isn't Sign Up here: _read_row asks the schedule data
+    assert booker._row_state("") is None
 
 
 SCHEDULE_HTML = """<body>
@@ -207,9 +205,15 @@ def test_class_row_stays_on_its_day():
         mon = row("2026-12-14")
         assert mon.count() == 1
         assert mon.locator("button.MuiButton-contained").count() == 1
+        booker._book_label = ""  # the aquatics schedule's blank Sign Up
+        assert booker._row_state(booker._row_button(mon)) == "book"
         # Two on Wednesday: the cancelled one has no instructor
         wed = row("2026-12-16")
         assert wed.count() == 1 and "Full" in wed.inner_text()
+        # A full pool row's only button is the instructor's name: it
+        # reads as full, not as an error (the 8 AM race, Dec 2026)
+        assert booker._row_button(wed) is None
+        assert booker._row_state(None, wed.inner_text()) == "unavailable"
         for date, why in [("2026-12-18", "found 2"),        # same day twice
                           ("2026-12-15", "heading, found 0")]:  # not listed
             try:
@@ -478,34 +482,39 @@ def test_watch_window():
     assert not w(datetime(2026, 10, 20, 13, 0))
 
 
-def test_watch_health_alerts_only_after_days_without_a_watch():
-    sent = []
-    real = ab.alert
-    ab.alert = lambda st, key, *a, **k: sent.append(key) or True
-    try:
-        st = state()
-        st["last_watch"] = ""
-        ab.check_watch_health(st, datetime(2026, 10, 20, 12, 0))
-        assert st["last_watch"] == "2026-10-20" and not sent
-        ab.check_watch_health(st, datetime(2026, 10, 23, 12, 0))
-        assert not sent
-        ab.check_watch_health(st, datetime(2026, 10, 24, 12, 0))
-        assert sent == ["watch-missed"]
-    finally:
-        ab.alert = real
+def test_watch_health_notes_a_problem_only_after_days_without_a_watch():
+    st = state()
+    st["last_watch"] = ""
+    ab.check_watch_health(st, datetime(2026, 10, 20, 12, 0))
+    assert st["last_watch"] == "2026-10-20" and not st["problems"]
+    ab.check_watch_health(st, datetime(2026, 10, 23, 12, 0))
+    assert not st["problems"]
+    ab.check_watch_health(st, datetime(2026, 10, 24, 12, 0))
+    assert list(ab.open_problems(st)) == ["watch-missed"]
 
 
 def test_merge_states_keeps_both_runs_records():
     a = cls(cid="a")
     b = cls(cid="b", time="17:00")
     ours = state(a=booked(a))
-    ours["alerts"] = {"k": "2026-10-19T08:00"}
+    ours["problems"] = {"k": {"last": "2026-10-19T08:00", "count": 2},
+                        "r": {"last": "2026-10-19T05:00",
+                              "resolved": "2026-10-19T09:00"}}
+    ours["phone_only"] = {"svc": {"status": "online",
+                                  "checked": "2026-10-19T08:00"}}
     theirs = state(b=booked(b, "failed"), a=booked(a, "unavailable"))
-    theirs["alerts"] = {"k": "2026-10-19T07:00", "j": "2026-10-19T06:00"}
+    theirs["problems"] = {"k": {"last": "2026-10-19T07:00", "count": 1},
+                          "j": {"last": "2026-10-19T06:00", "count": 1},
+                          "r": {"last": "2026-10-19T08:30", "count": 3}}
+    theirs["phone_only"] = {"svc": {"status": "phone-only",
+                                    "checked": "2026-10-12T08:00"}}
     m = ab.merge_states(ours, theirs)
     assert m["bookings"]["a"]["result"] == "booked"
     assert m["bookings"]["b"]["result"] == "failed"
-    assert m["alerts"] == {"k": "2026-10-19T08:00", "j": "2026-10-19T06:00"}
+    assert m["problems"]["k"]["count"] == 2 and "j" in m["problems"]
+    # a resolution newer than the other copy's last sighting wins
+    assert m["problems"]["r"].get("resolved")
+    assert m["phone_only"]["svc"]["status"] == "online"
     ours["last_watch"], theirs["last_watch"] = "2026-10-19", "2026-10-18"
     assert ab.merge_states(ours, theirs)["last_watch"] == "2026-10-19"
     # a final "blocked" beats an older retryable record; more attempts win
@@ -525,13 +534,19 @@ def test_state_roundtrip_and_pruning():
         p = Path(d) / "s.json"
         st = state(old=dict(booked(cls(date="2026-09-01")), result="booked"),
                    new=booked(cls(cid="new")))
-        st["alerts"] = {"x": (NOW - timedelta(days=10)).isoformat(),
-                        "y": NOW.isoformat()}
+        st["problems"] = {
+            "x": {"last": (NOW - timedelta(days=20)).isoformat()},
+            "y": {"last": NOW.isoformat()},
+            "z": {"last": (NOW - timedelta(days=20)).isoformat(),
+                  "resolved": (NOW - timedelta(days=1)).isoformat()}}
         ab.save_state(st, p, now=NOW)
         back = ab.load_state(p)
         assert set(back["bookings"]) == {"new"}
-        assert set(back["alerts"]) == {"y"}
+        assert set(back["problems"]) == {"y", "z"}
         assert ab.booked_class_ids(p) == {"new"}
+        # the old email throttle goes away on load
+        p.write_text(json.dumps({"bookings": {}, "alerts": {"a": "x"}}))
+        assert "alerts" not in ab.load_state(p)
 
 
 def test_signin_pause_lifts_when_password_changes():
@@ -564,7 +579,6 @@ def test_mask_keeps_only_mindbody_words():
         assert "Jane" not in out and "Doeson" not in out
         assert "jdoeson" not in out and "hunter2" not in out
         assert "Confirm booking" in out and "Your Bookings" in out
-        assert ab._scrub("x hunter2! y") == "x <password> y"
     finally:
         os.environ.clear()
         os.environ.update(env)
@@ -600,8 +614,6 @@ def test_signin_pause_backs_off_and_resets():
         assert ab.signin_paused(st, later + timedelta(days=60))
         # the config knob lifts it without changing the password
         assert not ab.signin_paused(st, later + timedelta(days=60), reset=1)
-        # one email per pause: the "paused" reminder is held a day
-        assert "signin-paused" in st["alerts"]
         # lockouts are timed, not "wrong password"
         st = state()
         ab.pause_signin(st, ab.SignInError("too many", "locked"), NOW)
@@ -671,6 +683,353 @@ def test_gcal_listing_shows_booked():
     club = cls("CLUB: Zumba", date=LATER, cap=0, club=True)
     assert gcal_sync.class_status(club, NOW, RULES)[1] == \
         "Drop-in, no sign-up needed"
+
+
+# --- Dec 2026: phone-only classes, full rows, checks, no emails --------
+
+AQUACISE_REFUSAL = ("We're sorry, the business does not allow this service "
+                    "to be purchased online. Please call to schedule.")
+
+
+def test_phone_only_message_is_recognised():
+    # Mindbody's words on Dec 9 2026, after Sign Up on an Aquacise class
+    assert ab.PHONE_ONLY_RE.search(AQUACISE_REFUSAL)
+    assert ab.cart_verdict("Your Bookings " + AQUACISE_REFUSAL,
+                           ["Confirm booking"])[0] == "phone"
+    for text in ["Zumba Subtotal $0.00 Total due today $0.00",
+                 "Questions? Call the front desk."]:
+        assert not ab.PHONE_ONLY_RE.search(text), text
+
+
+def test_row_states():
+    booker = ab.Booker()
+    st = booker._row_state
+    # Full rows have no filled button, just "Full" at the end (Dec 2026)
+    assert st(None, "11:30 AM Aqua: Aquacise BOB HUFF Show Details Full") \
+        == "unavailable"
+    assert st(None, "1:00 PM Zumba Sabrina Monahan\nFull") == "unavailable"
+    assert st(None, "11:30 AM Aqua: Aquacise BOB HUFF Show Details") is None
+    assert st("Join waitlist") == "unavailable"
+    assert st("Opens Dec 16") == "unavailable"
+    assert st("Members only until Dec 16") == "unavailable"
+    assert st("Call to book") == "call-to-book"
+    assert st("Book by phone or in studio") == "call-to-book"
+    assert st("Already booked") == "already"
+    assert st("Something new") is None
+
+
+class _Row:
+    def __init__(self, text):
+        self.text = text
+
+    def inner_text(self, timeout=None):
+        return self.text
+
+
+def test_unknown_row_is_checked_against_the_schedule():
+    booker = ab.Booker()
+    c = cls()
+    real_button, real_fresh = ab.Booker._row_button, ab.fresh_class
+    ab.Booker._row_button = staticmethod(lambda row: None)
+    try:
+        row = _Row("1:00 PM Zumba Sabrina Monahan Show Details")
+        # it filled up between reading the schedule and opening the page
+        ab.fresh_class = lambda x: dict(x, registered=x["capacity"])
+        assert booker._read_row(row, c) == "unavailable"
+        ab.fresh_class = lambda x: None  # gone from the schedule
+        assert booker._read_row(row, c) == "unavailable"
+        # still open by the data: the page has changed, which is a problem
+        ab.fresh_class = lambda x: x
+        try:
+            booker._read_row(row, c)
+            assert False, "an open class with no Sign Up must not pass"
+        except ab.BookingError as e:
+            assert "15 spots" in str(e), str(e)
+    finally:
+        ab.Booker._row_button, ab.fresh_class = real_button, real_fresh
+
+
+def test_bookable_online_false_is_never_due():
+    assert ab.due_reason(dict(cls(), bookable_online=False), RULES, NOW) \
+        is None
+    # missing (Mindbody stopped sending it) isn't "phone only"
+    assert ab.due_reason(dict(cls(), bookable_online=None), RULES, NOW)
+
+
+def test_phone_only_kind_is_tried_again_after_a_few_days():
+    aq = dict(cls("Aqua: Aquacise", instructor="Bob Huff", time="11:30"),
+              service_id="csvc_aqua")
+    zu = dict(cls(time="15:00"), service_id="csvc_zumba")
+    wait = ab.PHONE_ONLY_RECHECK_DAYS
+    for days, expect in [(wait - 1, {zu["mindbody_id"]}),
+                         (wait + 1, {aq["mindbody_id"], zu["mindbody_id"]})]:
+        st = state()
+        st["phone_only"]["csvc_aqua"] = {
+            "status": "phone-only",
+            "checked": (NOW - timedelta(days=days)).isoformat()}
+        assert set(ids(plan([aq, zu], st))) == expect, days
+    # a class Mindbody refused isn't retried by itself
+    st = state(**{aq["mindbody_id"]: booked(aq, "phone-only")})
+    assert ids(plan([aq], st)) == []
+
+
+def test_outcomes_are_recorded():
+    aq = dict(cls("Aqua: Aquacise", instructor="Bob Huff", time="11:30"),
+              service_id="csvc_aqua")
+    aq2 = dict(aq, mindbody_id="aq2", date=LATER)
+    st = state()
+    ab._after(st, aq, "aquacise", "phone-only", False, NOW)
+    assert st["bookings"][aq["mindbody_id"]]["result"] == "phone-only"
+    assert st["phone_only"]["csvc_aqua"]["status"] == "phone-only"
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "state.json"
+        ab.save_state(st, p, now=NOW)
+        assert ab.phone_only_services(p) == {"csvc_aqua"}
+    # booking one online again ends "call to book" for the kind
+    ab._after(st, aq2, "aquacise", "booked", False, NOW)
+    assert st["phone_only"]["csvc_aqua"]["status"] == "online"
+    # a "Booking failed" problem clears once it books
+    ab.problem(st, "book:aq2", "Couldn't book", NOW)
+    ab._after(st, aq2, "aquacise", "booked", False, NOW)
+    assert "book:aq2" not in ab.open_problems(st)
+
+
+def test_unclear_bookings_are_checked_not_retried():
+    c = cls()
+    cid = c["mindbody_id"]
+    hour_ago = dict(booked(c, "failed"), at=(NOW - timedelta(hours=1))
+                    .isoformat())
+    targets = ab.verify_targets([c], state(**{cid: hour_ago}), RULES, NOW)
+    assert [(t[0]["mindbody_id"], t[2]) for t in targets] == [(cid, "verify")]
+    for rec, cl in [
+            (dict(hour_ago, result="booked"), c),                # settled
+            (dict(hour_ago, checks=ab.VERIFY_MAX_CHECKS), c),    # gave up
+            (dict(hour_ago, checked_at=NOW.isoformat()), c),     # just did
+            (hour_ago, dict(c, cancelled=True)),
+            (hour_ago, cls(cid=cid, date="2026-10-19", time="10:30"))]:
+        # (the last: class time is too close to do anything about it)
+        assert not ab.verify_targets([cl], state(**{cid: rec}), RULES, NOW)
+    assert not ab.verify_targets([], state(**{cid: hour_ago}), RULES, NOW)
+
+    # what a check finds
+    for found, result in [("already", "booked"), ("not-held", "error"),
+                          ("phone-only", "error")]:
+        st = state(**{cid: dict(hour_ago)})
+        ab._after(st, c, "zumba", found, True, NOW)
+        assert st["bookings"][cid]["result"] == result, found
+    st = state(**{cid: dict(hour_ago)})
+    for _ in range(ab.VERIFY_MAX_CHECKS):
+        ab._after(st, c, "zumba", "unavailable", True, NOW)
+    assert st["bookings"][cid]["result"] == "failed"  # still counts
+    assert "unsure:" + cid in ab.open_problems(st)
+
+
+class _FakeBooker:
+    """Stands in for the browser: book() returns, or raises, what the
+    test scripted for each class id ((exception, Confirm pressed?))."""
+    script = {}
+
+    def __init__(self, dry_run=False, min_lead_minutes=0):
+        self.signed_in = True
+        self.confirm_pressed = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+    def book(self, c, check_only=False):
+        out = _FakeBooker.script[c["mindbody_id"]]
+        if isinstance(out, tuple):
+            self.confirm_pressed = out[1]
+            raise out[0]
+        return out
+
+
+def _in_temp_dir(fn):
+    """fn() in an empty directory: the bot saves autobook_state.json in
+    the current one."""
+    here = os.getcwd()
+    with tempfile.TemporaryDirectory() as d:
+        os.chdir(d)
+        try:
+            return fn()
+        finally:
+            os.chdir(here)
+
+
+def _book_all(st, targets, script):
+    real = ab.Booker, ab._now
+    ab.Booker, ab._now, _FakeBooker.script = _FakeBooker, lambda: NOW, script
+    try:
+        _in_temp_dir(lambda: ab.book_all(st, targets, False, RULES))
+    finally:
+        ab.Booker, ab._now = real
+
+
+def test_booking_loop_records_every_outcome():
+    zu = dict(cls(time="15:00"), service_id="csvc_zumba")
+    aq = dict(cls("Aqua: Aquacise", instructor="Bob Huff", time="11:30"),
+              service_id="csvc_aqua")
+    uj = cls("UJAM and Stretch", date=LATER)
+    my = cls("Mat Yoga", date=LATER, time="16:00")
+    pressed = cls(cid="pressed", date=LATER, time="17:00")
+    unclear = cls(cid="unclear", date=LATER, time="18:00")
+    st = state(unclear=dict(booked(unclear, "failed"),
+                            at=(NOW - timedelta(hours=1)).isoformat()))
+    _book_all(st, [(zu, "zumba", "day before"),
+                   (aq, "aquacise", "day before"),
+                   (uj, "ujam", "2 left"), (my, "mat yoga", "1 left"),
+                   (pressed, "zumba", "1 left"),
+                   (unclear, "zumba", "verify")], {
+        zu["mindbody_id"]: "booked",
+        aq["mindbody_id"]: "phone-only",
+        uj["mindbody_id"]: (ab.BookingError("Row has 0 buttons"), False),
+        my["mindbody_id"]: (RuntimeError("Timeout on Beth Example's page"),
+                            False),
+        "pressed": (ab.BookingError("No 'You're booked!'"), True),
+        "unclear": "already"})
+    res = {k: v["result"] for k, v in st["bookings"].items()}
+    assert res[zu["mindbody_id"]] == "booked"
+    assert res[aq["mindbody_id"]] == "phone-only"
+    assert st["phone_only"]["csvc_aqua"]["status"] == "phone-only"
+    assert res[uj["mindbody_id"]] == res[my["mindbody_id"]] == "error"
+    assert res["pressed"] == "failed"   # counts toward the day; checked later
+    assert res["unclear"] == "booked" and st["bookings"]["unclear"]["verified"]
+    assert {"book:" + uj["mindbody_id"], "book:" + my["mindbody_id"],
+            "book:pressed"} <= set(ab.open_problems(st))
+    assert "signin" not in st["problems"]
+    # the state file is public: page text never gets in
+    assert "Example" not in json.dumps(st)
+
+
+def test_signin_failure_pauses_and_is_noted():
+    zu, aq = cls(time="15:00"), cls("Aqua: Aquacise", instructor="Bob Huff",
+                                   time="11:30")
+    st = state()
+    _book_all(st, [(zu, "zumba", "day before"), (aq, "aquacise", "today")], {
+        zu["mindbody_id"]: (ab.SignInError(
+            "Mindbody says the password is wrong", "rejected"), False)})
+    assert st["signin_pause"]["kind"] == "rejected"
+    assert not st["bookings"]          # stopped at the first failure
+    assert ab.open_problems(st)["signin"]["count"] == 1
+    # paused: the next run doesn't even open the browser
+    _book_all(st, [(zu, "zumba", "day before")], {})
+    assert ab.open_problems(st)["signin"]["count"] == 2
+
+
+def test_main_keeps_runs_green():
+    real = (ab.load_rules, ab.fetch_classes, sys.argv)
+
+    def run(state_text=None):
+        def go():
+            if state_text is not None:
+                Path("autobook_state.json").write_text(state_text)
+            ab.main()
+            return ab.load_state()
+        return _in_temp_dir(go)
+
+    try:
+        sys.argv = ["autobook.py", "--check"]
+        ab.load_rules = lambda *a, **k: RULES
+        ab.fetch_classes = lambda: ([], {"aquatics": "HTTP 503"})
+        st = run()
+        assert "schedule:aquatics" in ab.open_problems(st)
+        assert "schedule:group_fitness" not in ab.open_problems(st)
+
+        def bad_rules(*a, **k):
+            raise ab.ConfigError("autobook.max_per_day must be a number")
+        ab.load_rules = bad_rules
+        st = run()
+        assert "max_per_day" in ab.open_problems(st)["crash"]["message"]
+        # only an unreadable state file turns the run red
+        try:
+            run("{not json")
+            assert False, "should exit 1"
+        except SystemExit as e:
+            assert e.code == 1
+    finally:
+        ab.load_rules, ab.fetch_classes, sys.argv = real
+
+
+def test_crash_is_noted_not_emailed():
+    st = state()
+    try:
+        raise ValueError("boom")
+    except ValueError as e:
+        ab._crash(st, e, "crashed")
+    assert "crash" in ab.open_problems(st)
+    ab.resolved(st, "crash")
+    assert not ab.open_problems(st)
+
+
+def test_nothing_sends_email():
+    # Connor asked for no emails (Dec 2026): notes go in the state file
+    # and the audit instead
+    import notify
+    assert notify.send_email("x", "y") is True
+    here = Path(__file__).resolve()
+    for f in here.parent.glob("*.py"):
+        if f == here:
+            continue
+        text = f.read_text()
+        assert "smtplib" not in text and "SMTP(" not in text, f.name
+
+
+def test_gcal_says_to_call_for_phone_only_classes():
+    try:
+        import gcal_sync
+    except ImportError:
+        return  # google libs not installed locally
+    aq = cls("Aqua:  Aquacise", date=LATER, instructor="Bob Huff",
+             time="11:30")
+    for c in [dict(aq, phone_only=True), dict(aq, bookable_online=False)]:
+        tag, line = gcal_sync.class_status(c, NOW, RULES)
+        assert tag == gcal_sync.CALL_TO_SIGN_UP + " · 15 left", tag
+        assert line == "Not enrolled"  # never "will try to auto-book"
+    tag, line = gcal_sync.class_status(
+        dict(aq, phone_only=True, bookable=False,
+             booking_opens="2026-10-20T08:00"), NOW, RULES)
+    assert tag == "phone sign-up opens Tue" and line == "Not enrolled"
+
+
+def test_keep_running_restarts_what_github_dropped():
+    import keep_running as kr
+    from zoneinfo import ZoneInfo
+
+    def run(pacific, status="completed", conclusion="success",
+            event="schedule"):
+        utc = datetime.fromisoformat(pacific).replace(
+            tzinfo=ZoneInfo("America/Los_Angeles")).astimezone(
+                ZoneInfo("UTC"))
+        return {"status": status, "conclusion": conclusion, "event": event,
+                "createdAt": utc.strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+    at = lambda hm: datetime.fromisoformat("2026-12-09T" + hm)
+    ab_yml = "autobook.yml"
+    # the 8 AM watch: start one whenever none is going
+    assert kr.overdue(ab_yml, at("07:50"), [run("2026-12-09T07:45")])
+    assert not kr.overdue(ab_yml, at("07:50"), [
+        run("2026-12-09T05:05", status="in_progress")])
+    assert not kr.overdue(ab_yml, at("07:50"), [
+        run("2026-12-09T07:45", status="queued")])
+    assert kr.overdue(ab_yml, at("07:50"), [     # stuck in the queue
+        run("2026-12-09T05:45", status="queued")])
+    # daytime: after an hour without a start
+    assert not kr.overdue(ab_yml, at("12:00"), [run("2026-12-09T11:30")])
+    assert kr.overdue(ab_yml, at("12:00"), [run("2026-12-09T10:30")])
+    assert kr.overdue(ab_yml, at("12:00"), [])
+    # runs that never really ran, and push runs, don't count
+    assert kr.overdue(ab_yml, at("12:00"), [
+        run("2026-12-09T11:30", conclusion="cancelled"),
+        run("2026-12-09T11:40", event="push")])
+    assert not kr.overdue(ab_yml, at("23:30"), [])   # night: leave it
+    assert not kr.overdue(ab_yml, at("02:30"), [])
+    assert kr.overdue("sync.yml", at("12:00"), [run("2026-12-09T07:00")])
+    assert not kr.overdue("sync.yml", at("12:00"), [run("2026-12-09T09:00")])
+    assert kr.overdue("check-email.yml", at("12:00"),
+                      [run("2026-12-09T09:30")])
 
 
 def main():

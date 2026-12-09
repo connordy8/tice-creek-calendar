@@ -39,11 +39,24 @@ above $0 (other than the cancellation-policy fees), a card form, a
 waiver, a pass to choose, or a purchase/waitlist button stops it.
 
 Failure handling: every attempt is recorded in autobook_state.json
-(committed by the workflow). A failure after "Confirm booking" was
-pressed is never retried and still counts toward that day's limits (it
-may have gone through); a failure before it is retried a few times, and
-a cart that wants something the bot won't do isn't retried. Problems
-email Connor (screenshots attached), at most once a day per problem.
+(committed by the workflow). Nothing is emailed (Connor asked, Dec 2026):
+problems go in the state file's "problems" (calendar_audit.py lists
+them) and the bot checks for itself what it used to ask people to check:
+
+  * A failure before "Confirm booking" was pressed is retried a few
+    times; a cart that wants something the bot won't do isn't retried.
+  * A failure after it was pressed, or Mindbody's ambiguous "can no
+    longer be booked", counts toward that day's limits (it may have gone
+    through) until a later run checks: Sign Up on a class she holds says
+    "You are already booked", and otherwise opens a cart (left alone).
+  * When Mindbody says a kind of class can't be booked online ("Please
+    call to schedule": Aquacise from Dec 2026, after booking online with
+    a $0 "FREE Aqua: Aquacise" option in Nov), her calendar says to call
+    and the bot tries that kind online again every few days, so booking
+    resumes by itself if the gym brings the option back.
+  * A row with no Sign Up button means "just filled up" only if the
+    schedule data agrees; otherwise the widget changed (a problem).
+
 The repo is public, so the Actions log shows signed-in pages only as
 Mindbody's own UI words (anything else, like Beth's name, is masked).
 After Mindbody rejects the password, sign-in pauses until the
@@ -71,7 +84,6 @@ log = logging.getLogger("autobook")
 
 PACIFIC = ZoneInfo("America/Los_Angeles")
 STATE_FILE = Path("autobook_state.json")
-DEBUG_DIR = Path("debug")
 CONFIG_FILE = Path("config.yaml")
 
 DEFAULT_RULES = {
@@ -84,8 +96,17 @@ DEFAULT_RULES = {
     "min_lead_minutes": 120,
 }
 
-# How long one problem stays quiet after Connor has been emailed
-ALERT_EVERY_HOURS = 24
+# Problems (state["problems"]) are kept this long after they last
+# happened or were resolved
+PROBLEM_KEEP_DAYS = 14
+# A kind of class Mindbody says to call for is tried online again this
+# often, in case the gym (or her account) changes back: Aquacise booked
+# online on Nov 21 2026 and not on Dec 9. A refused try costs nothing.
+PHONE_ONLY_RECHECK_DAYS = 3
+# A booking that may or may not have gone through is checked on
+# Mindbody up to this many times, this far apart
+VERIFY_MAX_CHECKS = 3
+VERIFY_EVERY_MINUTES = 30
 # A class that filled up before we got to it is retried after this
 # long, up to this many attempts
 UNAVAILABLE_RETRY_MINUTES = 60
@@ -113,11 +134,8 @@ WATCH_RUSH = (7, 40)      # poll every 20s from here...
 WATCH_UNTIL = (8, 40)     # ...to here
 WATCH_SLOW_SECONDS = 600  # before the rush, check every 10 min
 WATCH_FAST_SECONDS = 20
-# Alert if no 8 AM watch has run for this many days
+# Note a problem if no 8 AM watch has run for this many days
 WATCH_MISSED_DAYS = 3
-# Alert if the calendar sync workflow hasn't run for this long (it
-# checks this workflow the same way)
-PEER_STALE_HOURS = 24
 
 # --- Mindbody's own wording (from the widget's text catalog, Oct 2026) ---
 # Sign Up never books by itself: it opens a cart page (/book/cartv2/...)
@@ -131,6 +149,19 @@ ALREADY_RE = re.compile(r"\b(you are|all attendees are) already booked for "
 GONE_RE = re.compile(r"can no longer be booked", re.I)
 ALREADY_WAITLISTED_RE = re.compile(r"already on the waitlist", re.I)
 CART_OPEN_ERROR_RE = re.compile(r"couldn'?t open your cart", re.I)
+# "Call us": Mindbody won't sell her this kind of class online (catalog
+# keys cannotBePurchasedOnline, invalidLocationError,
+# errorOnlinePurchasesDisabled, errorContractMissingTerms,
+# ItemNotPurchasable). Aquacise, Dec 9 2026, after Sign Up: "We're
+# sorry, the business does not allow this service to be purchased
+# online. Please call to schedule." Zumba books fine: Tice Creek sells
+# a $0 "FREE Zumba" option online, and nothing like it for Aquacise.
+PHONE_ONLY_RE = re.compile(
+    r"not allow this service to be purchased online|"
+    r"can'?t be purchased online|cannot be purchased online|"
+    r"does not have online (booking|purchases) enabled|"
+    r"please call to (schedule|book)|"
+    r"call [^.\n]{0,60} to purchase|contact us to enroll", re.I)
 # The cart's success screen
 SUCCESS_RE = re.compile(r"you'?re booked!?|booking confirmed", re.I)
 WAITLISTED_RE = re.compile(r"added to the waitlist|on the waitlist", re.I)
@@ -196,13 +227,22 @@ LOCKED_RE = re.compile(r"too many|try again later|temporarily locked|"
 # Anything else on the sign-in page's error banner
 SIGNIN_ERROR_RE = re.compile(r"something went wrong|no longer supported|"
                              r"don'?t have permission|staff only", re.I)
-# Row-button labels the widget uses for a class that can't be booked
-# (its i18n catalog); the book button itself is the widget's
-# bookButtonText ("Sign Up" at Tice Creek). Anything else is a change
-# worth an email.
-UNBOOKABLE_LABELS = {"full", "closed", "not yet open", "call to book",
-                     "unavailable", "cancelled", "join waitlist",
-                     "members only"}
+# Row statuses the widget shows instead of its book button (its i18n
+# catalog, Dec 2026), as a filled button or as plain text at the end of
+# the row ("Full" on a full class); the book button itself is the
+# widget's bookButtonText ("Sign Up" at Tice Creek, blank on the
+# aquatics schedule). Anything else is checked against the schedule
+# data (Booker._read_row).
+UNBOOKABLE_LABELS = {"full", "closed", "not yet open", "unavailable",
+                     "cancelled", "join waitlist", "members only"}
+ROW_STATUS = {label: "unavailable" for label in UNBOOKABLE_LABELS}
+ROW_STATUS.update({"call to book": "call-to-book",
+                   "book by phone or in studio": "call-to-book",
+                   "already booked": "already"})
+# "Opens Dec 16", "Members only until Dec 16"
+ROW_STATUS_PREFIXES = ("opens ", "members only")
+ROW_STATUS_END_RE = re.compile(r"(?:^|\s)({})\s*$".format("|".join(
+    re.escape(s) for s in sorted(ROW_STATUS, key=len, reverse=True))), re.I)
 EMAIL_INPUT = ("#username, input[type=email], input[autocomplete=username], "
                "input[name=email]")
 
@@ -215,18 +255,22 @@ COMMITTED = ("booked", "booked-by-beth", "maybe-booked", "failed")
 class BookingError(RuntimeError):
     """kind: "error" (retry later), "blocked" (Mindbody needs something
     the bot won't do, e.g. a payment or waiver: don't retry this class).
-    detail: screen text for Connor's email, never stored or logged raw."""
+    The message is our own words, never page text: it goes in the
+    public state file."""
 
-    def __init__(self, message, kind="error", detail=""):
+    def __init__(self, message, kind="error"):
         super().__init__(message)
         self.kind = kind
-        self.detail = detail
+
+
+class ConfigError(ValueError):
+    """config.yaml's `autobook` section is malformed (our own message)."""
 
 
 class SignInError(BookingError):
-    def __init__(self, message, kind, detail=""):
+    def __init__(self, message, kind):
         # "rejected" | "otp" | "locked" | "stuck"
-        super().__init__(message, kind, detail)
+        super().__init__(message, kind)
 
 
 def _now():
@@ -242,9 +286,9 @@ def _dt(s):
 # =========================================================================
 
 def load_rules(path=CONFIG_FILE, text=None):
-    """Rules from config.yaml (or YAML `text`). Raises ValueError on a
-    malformed `autobook` section, so a bad edit stops booking with a
-    clear email instead of booking by surprise."""
+    """Rules from config.yaml (or YAML `text`). Raises ConfigError on a
+    malformed `autobook` section, so a bad edit stops booking (a noted
+    problem) instead of booking by surprise."""
     import yaml
     config = yaml.safe_load(text if text is not None
                             else Path(path).read_text()) or {}
@@ -279,24 +323,32 @@ def _check_rules(rules):
     for k, (lo, hi) in ints.items():
         v = rules.get(k)
         if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
-            raise ValueError("config.yaml autobook.{} must be a whole number "
+            raise ConfigError("config.yaml autobook.{} must be a whole number "
                              "from {} to {} (got {!r})".format(k, lo, hi, v))
     if not isinstance(rules.get("enabled", True), bool):
-        raise ValueError("config.yaml autobook.enabled must be true or false")
+        raise ConfigError("config.yaml autobook.enabled must be true or false")
     names = [r["name"] for r in rules["classes"]]
     if len(set(names)) != len(names):
-        raise ValueError("config.yaml autobook.classes has a duplicate name")
+        raise ConfigError("config.yaml autobook.classes has a duplicate name")
 
 
 def load_state(path=STATE_FILE):
     state = {}
     if path.exists():
         state = json.loads(path.read_text())
-    state.setdefault("bookings", {})   # class id -> attempt record
-    state.setdefault("alerts", {})     # problem key -> last emailed
+    state.setdefault("bookings", {})    # class id -> attempt record
+    state.setdefault("problems", {})    # key -> {first, last, count,
+                                        #         message, resolved?}
+    state.setdefault("phone_only", {})  # service key -> {name, status,
+                                        #   since, checked}
     state.setdefault("signin_pause", {})
     state.setdefault("last_watch", "")
+    state.pop("alerts", None)  # email throttle, before emails went (Dec 2026)
     return state
+
+
+def _problem_time(p):
+    return max(p.get("last", ""), p.get("resolved", ""))
 
 
 def save_state(state, path=STATE_FILE, now=None):
@@ -304,9 +356,9 @@ def save_state(state, path=STATE_FILE, now=None):
     cutoff = (now - timedelta(days=21)).strftime("%Y-%m-%d")
     state["bookings"] = {k: v for k, v in state["bookings"].items()
                          if v.get("date", "9999") >= cutoff}
-    alert_cutoff = (now - timedelta(days=7)).isoformat()
-    state["alerts"] = {k: v for k, v in state["alerts"].items()
-                       if v >= alert_cutoff}
+    old = (now - timedelta(days=PROBLEM_KEEP_DAYS)).isoformat()
+    state["problems"] = {k: v for k, v in state["problems"].items()
+                         if _problem_time(v) >= old}
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
     tmp.replace(path)
@@ -315,27 +367,89 @@ def save_state(state, path=STATE_FILE, now=None):
 def merge_states(ours, theirs):
     """Combine two versions of the state file (used when a push races
     another run). Per class, the record that commits Beth wins, then the
-    newer one; alerts keep the latest time; the newer sign-in pause
-    wins."""
+    newer one; problems and phone-only notes keep the newer record; the
+    newer sign-in pause wins."""
     rank = {r: i for i, r in enumerate(
-        ("error", "unavailable", "blocked", "failed", "maybe-booked",
-         "booked-by-beth", "booked"))}
+        ("error", "unavailable", "phone-only", "blocked", "failed",
+         "maybe-booked", "booked-by-beth", "booked"))}
     key = lambda r: (rank.get(r.get("result"), -1), r.get("attempts", 0),
                      r.get("at", ""))
-    out = {"bookings": dict(theirs["bookings"]), "alerts": dict(
-        theirs["alerts"]), "signin_pause": theirs.get("signin_pause") or {}}
+    out = {"bookings": dict(theirs["bookings"]),
+           "problems": dict(theirs.get("problems") or {}),
+           "phone_only": dict(theirs.get("phone_only") or {}),
+           "signin_pause": theirs.get("signin_pause") or {}}
     for cid, rec in ours["bookings"].items():
         old = out["bookings"].get(cid)
         if old is None or key(rec) > key(old):
             out["bookings"][cid] = rec
-    for k, v in ours["alerts"].items():
-        out["alerts"][k] = max(v, out["alerts"].get(k, ""))
+    for k, p in (ours.get("problems") or {}).items():
+        old = out["problems"].get(k)
+        if old is None or _problem_time(p) > _problem_time(old):
+            out["problems"][k] = p
+    for k, p in (ours.get("phone_only") or {}).items():
+        old = out["phone_only"].get(k)
+        if old is None or p.get("checked", "") > old.get("checked", ""):
+            out["phone_only"][k] = p
     mine = ours.get("signin_pause") or {}
     if mine.get("since", "") > out["signin_pause"].get("since", ""):
         out["signin_pause"] = mine
     out["last_watch"] = max(ours.get("last_watch", ""),
                             theirs.get("last_watch", ""))
     return out
+
+
+def problem(state, key, message, now=None):
+    """Note a problem: the log, and the state file's "problems", which
+    calendar_audit.py lists. Nothing is emailed. The state file is
+    public: `message` must be our own words, never page text."""
+    now = (now or _now()).isoformat(timespec="seconds")
+    log.warning("PROBLEM [%s] %s", key, message)
+    p = state["problems"].get(key)
+    if not p or p.get("resolved"):
+        p = {"first": now, "count": 0}
+    p.update(last=now, count=p["count"] + 1, message=message[:300])
+    state["problems"][key] = p
+
+
+def resolved(state, key, now=None):
+    """The problem `key` (if any) is over."""
+    p = state["problems"].get(key)
+    if p and not p.get("resolved"):
+        p["resolved"] = (now or _now()).isoformat(timespec="seconds")
+        log.info("Resolved: %s", key)
+
+
+def open_problems(state):
+    return {k: p for k, p in state.get("problems", {}).items()
+            if not p.get("resolved")}
+
+
+def service_key(cls):
+    """Which kind of class this is to Mindbody (its "service"): what
+    "can't be purchased online" applies to. Every Aquacise session,
+    whoever teaches it, is one service."""
+    return cls.get("service_id") or "name:" + " ".join(
+        (cls.get("name") or "").lower().split())
+
+
+def phone_only(state, cls, now):
+    """Mindbody said to call for this kind of class, and it isn't time
+    to try it online again yet."""
+    p = state.get("phone_only", {}).get(service_key(cls))
+    return bool(p) and p.get("status") == "phone-only" and \
+        p.get("checked", "") > (now - timedelta(
+            days=PHONE_ONLY_RECHECK_DAYS)).isoformat()
+
+
+def phone_only_services(path=STATE_FILE):
+    """Service keys Mindbody says Beth must call for; gcal_sync shows
+    "call to sign up" on those classes."""
+    try:
+        return {k for k, p in load_state(path)["phone_only"].items()
+                if p.get("status") == "phone-only"}
+    except Exception as e:
+        log.warning("Couldn't read %s: %s", path, e)
+        return set()
 
 
 def booked_class_ids(path=STATE_FILE):
@@ -415,6 +529,8 @@ def bookable_now(cls, rules, now):
     enough ahead for Beth to notice. Says nothing about *when* to book."""
     if not cls.get("bookable") or cls.get("cancelled"):
         return False
+    if cls.get("bookable_online") is False:
+        return False  # Mindbody: "Book by phone or in studio"
     if cls["capacity"] <= 0 or not 1 <= spots_left(cls) <= cls["capacity"]:
         return False
     start = _dt(cls["start_iso"])
@@ -503,7 +619,9 @@ def _retry_ok(rec, now):
     if rec.get("result") == "error":
         return attempts < ERROR_MAX_ATTEMPTS and at <= (now - timedelta(
             minutes=ERROR_RETRY_MINUTES)).isoformat()
-    return False  # booked / failed / blocked: never again
+    # booked / failed / maybe-booked / blocked / phone-only: never again
+    # (failed and maybe-booked are checked instead: verify_targets)
+    return False
 
 
 def plan(classes, rules, now, state, events, only_id=None):
@@ -531,6 +649,8 @@ def plan(classes, rules, now, state, events, only_id=None):
             continue
         if not _retry_ok(state["bookings"].get(c["mindbody_id"]), now):
             continue
+        if not only_id and phone_only(state, c, now):
+            continue  # her calendar says to call; tried every few days
         due.setdefault(c["date"], []).append((ctype, c, reason))
 
     targets = []
@@ -570,9 +690,43 @@ def plan(classes, rules, now, state, events, only_id=None):
     return targets
 
 
+def verify_targets(classes, state, rules, now):
+    """Bookings that may or may not have gone through, to check on
+    Mindbody instead of asking anyone to: "failed" (Confirm booking was
+    pressed but "You're booked!" never came) and "maybe-booked" ("can no
+    longer be booked"). Sign Up on a class she holds says "You are
+    already booked"; a cart means she doesn't (it's left unconfirmed).
+    [(class, type, "verify")], never more than VERIFY_MAX_CHECKS per
+    booking, VERIFY_EVERY_MINUTES apart, while there's time to act."""
+    by_id = {c["mindbody_id"]: c for c in classes}
+    since = (now - timedelta(minutes=VERIFY_EVERY_MINUTES)).isoformat()
+    out = []
+    for cid, rec in sorted(state["bookings"].items(),
+                           key=lambda kv: kv[1].get("start", "")):
+        if rec.get("result") not in ("failed", "maybe-booked"):
+            continue
+        if rec.get("checks", 0) >= VERIFY_MAX_CHECKS or \
+                rec.get("checked_at", rec.get("at", "")) > since:
+            continue
+        c = by_id.get(cid)
+        if not c or c.get("cancelled") or _dt(c["start_iso"]) - now < \
+                timedelta(minutes=rules["min_lead_minutes"]):
+            continue
+        out.append((c, rec.get("type"), "verify"))
+    return out
+
+
 # =========================================================================
 # Inputs: schedule + Beth's calendar
 # =========================================================================
+
+def fresh_class(cls):
+    """This class as Tice Creek's schedule shows it right now (None if
+    it's gone). Raises if the schedule can't be read."""
+    classes, _ = tice_schedule.fetch_schedule(cls["source"])
+    return next((c for c in classes
+                 if c["mindbody_id"] == cls["mindbody_id"]), None)
+
 
 def fetch_classes():
     """All Tice Creek classes. Returns (classes, errors)."""
@@ -670,13 +824,6 @@ def _mask(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _scrub(text):
-    """Remove the password from text bound for Connor's email."""
-    password = os.environ.get("MINDBODY_PASSWORD")
-    return (text or "").replace(password, "<password>") if password \
-        else (text or "")
-
-
 def _quiet(fn, default=None):
     try:
         return fn()
@@ -692,6 +839,8 @@ def cart_verdict(text, buttons):
       ("already", "")     she's already in the class
       ("maybe", why)      Mindbody says it can't be booked, possibly
                           because she already holds it
+      ("phone", why)      Mindbody won't sell this kind of class to
+                          her online: call to book
       ("stop", why)       something the bot must not go past
       ("retry", why)      a passing Mindbody error; nothing was booked
       ("confirm", label)  safe to press this button (free booking)
@@ -707,6 +856,8 @@ def cart_verdict(text, buttons):
         return "maybe", "Mindbody says it can no longer be booked"
     if WAITLISTED_RE.search(text):
         return "stop", "the cart put her on a waitlist"
+    if PHONE_ONLY_RE.search(text):
+        return "phone", "Mindbody says to call to book it"
     everything = text + "\n" + "\n".join(buttons)
     for pattern, why, kind in CART_STOP_PATTERNS:
         if re.search(pattern, everything, re.I):
@@ -771,16 +922,16 @@ class Booker:
     """One browser session; books classes one at a time.
 
     Mindbody's flow (from its widget code): Sign Up on a schedule row
-    either shows "already booked" / "can no longer be booked" on the
-    schedule, or opens a cart page. Signed out, it first opens a sign-in
-    popup and, once signed in, carries on to the cart by itself. Only
-    the cart's "Confirm booking" button books anything.
+    either shows a message on the schedule ("already booked", "can no
+    longer be booked", "please call to schedule") or opens a cart page.
+    Signed out, it first opens a sign-in popup and, once signed in,
+    carries on by itself. Only the cart's "Confirm booking" button books
+    anything.
     """
 
     def __init__(self, dry_run=False, min_lead_minutes=0):
         self.dry_run = dry_run
         self.min_lead = timedelta(minutes=min_lead_minutes)
-        self.shots = []
         self.signed_in = False
         self.confirm_pressed = False
         self._popups = []
@@ -816,18 +967,9 @@ class Booker:
 
     # --- helpers ---------------------------------------------------------
 
-    def snap(self, page, name):
-        """Screenshot + text for Connor's email; a masked one-liner for
-        the public log."""
-        try:
-            DEBUG_DIR.mkdir(exist_ok=True)
-            path = DEBUG_DIR / "{:02d}-{}.png".format(len(self.shots) + 1,
-                                                      name)
-            page.screenshot(path=str(path), full_page=True)
-            text = page.locator("body").inner_text(timeout=5000)
-            self.shots.append((path, page.url, _scrub(text[:3000])))
-        except Exception as e:
-            log.warning("    (screenshot failed: %s)", type(e).__name__)
+    def note_screen(self, page, name):
+        """Log what's on screen as one public-safe line (the repo is
+        public: no screenshots, Mindbody's own words only)."""
         log.info("    [%s] %s", name, self.describe(page))
 
     @staticmethod
@@ -940,23 +1082,58 @@ class Booker:
         return page.locator('[data-autobook-row="{}"]'.format(token))
 
     @staticmethod
-    def _row_label(row):
-        buttons = row.locator("button")
+    def _row_button(row):
+        """The label of the row's filled button (the book button, or a
+        status like "Join waitlist"), or None if it has none. Never the
+        instructor's name: that's a text button on pool classes, and a
+        full pool row has nothing else (Dec 2026)."""
+        buttons = row.locator("button.MuiButton-contained")
         if not buttons.count():
-            return ""
+            return None
         return buttons.last.inner_text(timeout=10000).strip()
 
-    def _row_state(self, label):
-        """"book", "unavailable", or raise for a label we don't know."""
-        norm = re.sub(r"\s+", " ", label).strip().lower()
+    def _row_state(self, label, row_text=""):
+        """"book", "unavailable", "call-to-book" or "already", from the
+        row's filled button (label), or with none (label None) from the
+        status at the end of its text ("...Show Details Full"). None for
+        anything else: _read_row then asks the schedule data."""
+        if label is None:
+            m = ROW_STATUS_END_RE.search(" ".join(row_text.split()))
+            return ROW_STATUS[m.group(1).lower()] if m else None
+        norm = " ".join(label.split()).lower()
         if norm == self._book_label.lower():
             return "book"
-        if norm in UNBOOKABLE_LABELS:
+        if norm in ROW_STATUS:
+            return ROW_STATUS[norm]
+        if norm.startswith(ROW_STATUS_PREFIXES):
             return "unavailable"
-        raise BookingError("The schedule row's button says '{}', not '{}' or "
-                           "a known full/closed label: the widget may have "
-                           "changed".format(_mask(label)[:40],
-                                            self._book_label))
+        return None
+
+    def _read_row(self, row, cls):
+        """What the class's row offers (see _row_state). A row whose
+        button or status we don't know counts as "unavailable" only if
+        the schedule, read again now, agrees the class filled up or
+        closed (it fills in minutes at 8 AM); otherwise the widget has
+        changed (raises: retried, then a noted problem)."""
+        label = self._row_button(row)
+        log.info("    Row button: %s", "(none)" if label is None else
+                 _mask(label)[:40] or "(blank)")
+        state = self._row_state(label, _quiet(
+            lambda: row.inner_text(timeout=5000), ""))
+        if state:
+            return state
+        fresh = fresh_class(cls)
+        if fresh is None or fresh.get("cancelled") or \
+                not fresh.get("bookable") or spots_left(fresh) <= 0:
+            log.info("    No Sign Up button: the schedule says it just "
+                     "filled up or closed")
+            return "unavailable"
+        raise BookingError("The schedule row shows {} though the schedule "
+                           "data shows {} spots: the widget may have changed"
+                           .format("no Sign Up button" if label is None else
+                                   "'{}' instead of '{}'".format(
+                                       _mask(label)[:40], self._book_label),
+                                   spots_left(fresh)))
 
     def _in_cart(self):
         return "/cart" in _quiet(lambda: self.page.url, "")
@@ -976,7 +1153,7 @@ class Booker:
             raise
         except Exception as e:
             if not _quiet(popup.is_closed, True):
-                self.snap(popup, "sign-in-error")
+                self.note_screen(popup, "sign-in-error")
             raise SignInError("Mindbody's sign-in page didn't behave as "
                               "expected ({})".format(type(e).__name__),
                               "stuck")
@@ -1018,7 +1195,7 @@ class Booker:
         host = re.sub(r"^https://([^/]+).*", r"\1", _quiet(lambda: popup.url,
                                                            ""))
         if host not in ("signin.mindbodyonline.com", "go.mindbodyonline.com"):
-            self.snap(popup, "unknown-sign-in-page")
+            self.note_screen(popup, "unknown-sign-in-page")
             raise SignInError("Sign Up opened an unexpected page ({})".format(
                 host), "stuck")
         # The visible submit button: an earlier step's may still be in
@@ -1029,7 +1206,7 @@ class Booker:
         try:
             email_box.fill(email, timeout=10000)
         except Exception:
-            self.snap(popup, "no-email-field")
+            self.note_screen(popup, "no-email-field")
             raise SignInError("Mindbody's sign-in page has no email field",
                               "stuck")
         submit().click()
@@ -1049,7 +1226,7 @@ class Booker:
                 alt.first.click()
                 _quiet(lambda: pw.first.wait_for(timeout=15000))
             if not _quiet(pw.count, 0):
-                self.snap(popup, "no-password-field")
+                self.note_screen(popup, "no-password-field")
                 if LOCKED_RE.search(text):
                     raise SignInError("Mindbody says too many attempts / "
                                       "locked", "locked")
@@ -1061,7 +1238,7 @@ class Booker:
         try:
             pw.first.fill(password, timeout=10000)
         except Exception:
-            self.snap(popup, "password-field-stuck")
+            self.note_screen(popup, "password-field-stuck")
             raise SignInError("Mindbody's password field wouldn't take "
                               "input", "stuck")
         submit().click()
@@ -1083,23 +1260,23 @@ class Booker:
                 continue
             text = self._body(popup)
             if LOCKED_RE.search(text):
-                self.snap(popup, "sign-in-locked")
+                self.note_screen(popup, "sign-in-locked")
                 raise SignInError("Mindbody says too many attempts / locked",
                                   "locked")
             if REJECTED_RE.search(text):
-                self.snap(popup, "sign-in-rejected")
+                self.note_screen(popup, "sign-in-rejected")
                 raise SignInError("Mindbody says the password is wrong",
                                   "rejected")
             if SIGNIN_ERROR_RE.search(text):
-                self.snap(popup, "sign-in-error")
+                self.note_screen(popup, "sign-in-error")
                 raise SignInError("Mindbody's sign-in showed an error",
                                   "stuck")
             if OTP_RE.search(text) and not _quiet(lambda: popup.locator(
                     "input[type=password]:visible").count(), 0):
-                self.snap(popup, "verification-code")
+                self.note_screen(popup, "verification-code")
                 raise SignInError("Mindbody asked for a code it emailed to "
                                   "Beth", "otp")
-        self.snap(popup, "sign-in-stuck")
+        self.note_screen(popup, "sign-in-stuck")
         raise SignInError("Sign-in didn't finish within 45s", "stuck")
 
     # --- booking ---------------------------------------------------------
@@ -1107,7 +1284,7 @@ class Booker:
     def _click_sign_up(self, row, wait_s=20):
         """Click the row's book button (matched by its label, so a
         re-render can't redirect the click) and see what Mindbody does.
-        Returns "cart", "already", "maybe" or "nothing"."""
+        Returns "cart", "already", "maybe", "phone-only" or "nothing"."""
         if self._book_label:
             btn = row.get_by_role("button", name=re.compile(
                 r"^\s*{}\s*$".format(re.escape(self._book_label)), re.I))
@@ -1119,6 +1296,9 @@ class Booker:
         if btn.count() != 1:
             raise BookingError("Row has {} '{}' buttons".format(
                 btn.count(), self._book_label))
+        # "Please call to ..." only counts if Sign Up put it there (a
+        # class description on the page could say it too)
+        calls = len(PHONE_ONLY_RE.findall(self._body()))
         self._popups.clear()
         btn.click()
         deadline = time.monotonic() + wait_s
@@ -1142,15 +1322,22 @@ class Booker:
                 return "already"
             if GONE_RE.search(body) or ALREADY_WAITLISTED_RE.search(body):
                 return "maybe"
+            if len(PHONE_ONLY_RE.findall(body)) > calls:
+                return "phone-only"
             if CART_OPEN_ERROR_RE.search(body):
                 raise BookingError("Mindbody couldn't open the cart")
             self.page.wait_for_timeout(300)
         return "nothing"
 
-    def book(self, cls):
-        """Book one class. Returns "booked", "already" (she has it),
-        "maybe" (Mindbody refused in a way that may mean she has it),
-        "unavailable" (filled up) or "dry-run". Raises BookingError."""
+    def book(self, cls, check_only=False):
+        """Book one class, or with check_only just find out whether she
+        holds it (a cart is left unconfirmed). Returns "booked",
+        "already" (she has it), "maybe" (Mindbody refused in a way that
+        may mean she has it), "unavailable" (filled up), "phone-only"
+        (Mindbody won't sell her this kind of class online: call),
+        "call-to-book" (this session's row says to call), "not-held"
+        (check_only: Sign Up opened a cart) or "dry-run". Raises
+        BookingError."""
         self.confirm_pressed = False
         self._class_start = _dt(cls["start_iso"])
         _SCHEDULE_WORDS.update(w.lower() for w in re.findall(
@@ -1159,24 +1346,29 @@ class Booker:
         if self._too_soon():
             return "unavailable"
         row = self.open_class_row(cls)
-        label = self._row_label(row)
-        log.info("    Row button: %s", label or "(none)")
-        if self._row_state(label) == "unavailable":
-            return "unavailable"
+        state = self._read_row(row, cls)
+        if state != "book":
+            return state
         was_signed_in = self.signed_in
         outcome = self._click_sign_up(row)
         if outcome == "nothing" and not was_signed_in and self.signed_in:
             # Signed in, but the widget didn't carry on: click again
             row = self.open_class_row(cls)
-            if self._row_state(self._row_label(row)) == "unavailable":
-                return "unavailable"
+            state = self._read_row(row, cls)
+            if state != "book":
+                return state
             outcome = self._click_sign_up(row)
         log.info("    After Sign Up: %s", outcome)
-        if outcome in ("already", "maybe"):
+        if outcome in ("already", "maybe", "phone-only"):
+            self.note_screen(self.page, outcome)
             return outcome
         if outcome != "cart":
-            self.snap(self.page, "no-cart")
+            self.note_screen(self.page, "no-cart")
             raise BookingError("Sign Up didn't lead to a booking cart")
+        if check_only:
+            log.info("    A cart opened, so she doesn't hold it; leaving it "
+                     "unconfirmed")
+            return "not-held"
         return self._checkout()
 
     def _too_soon(self):
@@ -1213,17 +1405,18 @@ class Booker:
             page.wait_for_timeout(1500)
             action, detail, text, buttons = self._read_cart()
             if (action, detail) != last:
-                self.snap(page, "cart-{}".format(action))
+                self.note_screen(page, "cart-{}".format(action))
                 last = (action, detail)
             if action == "booked":
                 return "booked"
             if action in ("already", "maybe"):
                 return action
+            if action == "phone":
+                return "phone-only"
             if action in ("stop", "retry"):
                 raise BookingError(
                     "Stopped: {}".format(detail),
-                    "blocked" if action == "stop" else "error",
-                    detail=_scrub(text[:1500]))
+                    "blocked" if action == "stop" else "error")
             if action != "confirm" or self.confirm_pressed:
                 confirms = 0
                 continue
@@ -1250,71 +1443,10 @@ class Booker:
                 confirms = 0
                 continue
             deadline = time.monotonic() + 90  # time for "You're booked!"
-        self.snap(page, "cart-timeout")
+        self.note_screen(page, "cart-timeout")
         raise BookingError("No 'You're booked!' after pressing Confirm "
                            "booking" if self.confirm_pressed else
                            "The cart never offered 'Confirm booking'")
-
-
-# =========================================================================
-# Alerts (throttled: one email per problem per day)
-# =========================================================================
-
-def alert(state, key, subject, body, shots=(), every_hours=ALERT_EVERY_HOURS):
-    """Email Connor unless this problem was emailed recently. Returns
-    False only when an email was due and couldn't be sent."""
-    last = state["alerts"].get(key)
-    if last and _dt(last) > _now() - timedelta(hours=every_hours):
-        log.info("  (already emailed Connor about this recently)")
-        return True
-    if send_email(subject, body, shots):
-        state["alerts"][key] = _now().isoformat()
-        return True
-    return False
-
-
-def send_email(subject, body, shots=()):
-    """Email Connor, attaching screenshots (kept out of the public
-    Actions log because they show Beth's account)."""
-    import smtplib
-    from email.mime.image import MIMEImage
-    from email.mime.multipart import MIMEMultipart
-    from email.mime.text import MIMEText
-    import notify
-    if not notify.SENDER_PASSWORD:
-        log.error("CALENDAR_EMAIL_PASSWORD not set; can't email Connor")
-        return False
-    msg = MIMEMultipart()
-    msg["Subject"] = "[Beth Calendar] {}".format(subject)
-    msg["From"] = "Beth Calendar Bot <{}>".format(notify.SENDER_EMAIL)
-    msg["To"] = notify.ALERT_RECIPIENT
-    parts = [body]
-    if notify.GITHUB_RUN_URL:
-        parts.append("\nRun: {}".format(notify.GITHUB_RUN_URL))
-    for path, url, text in shots:
-        parts.append("\n--- {} ({})\n{}".format(path.name, url, text))
-    msg.attach(MIMEText(_scrub("\n".join(parts)), "plain"))
-    for path, _, _ in list(shots)[-12:]:
-        try:
-            img = MIMEImage(path.read_bytes())
-            img.add_header("Content-Disposition", "attachment",
-                           filename=path.name)
-            msg.attach(img)
-        except Exception:
-            pass
-    for attempt in range(3):
-        try:
-            with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as s:
-                s.login(notify.SENDER_EMAIL, notify.SENDER_PASSWORD)
-                s.send_message(msg)
-            log.info("  Emailed Connor: %s", subject)
-            return True
-        except Exception as e:
-            log.warning("  Email attempt %d failed: %s", attempt + 1,
-                        type(e).__name__)
-            time.sleep(5 * (attempt + 1))
-    log.error("Couldn't email Connor")
-    return False
 
 
 # =========================================================================
@@ -1360,34 +1492,23 @@ def pause_signin(state, err, now, reset=0):
     state["signin_pause"] = {
         "fingerprint": fp, "reason": str(err), "kind": err.kind,
         "count": count, "since": now.isoformat(), "until": until}
-    # One email per pause: the "paused" reminder starts a day later
-    state["alerts"]["signin-paused"] = now.isoformat()
 
 
-RESET_HELP = (
-    "\nTo make it try again without changing the password, change "
-    "`signin_reset` under `autobook` in config.yaml to any new number.\n")
+RESET_HELP = (" To try again sooner without changing the password, change "
+              "autobook.signin_reset in config.yaml to any new number.")
 SIGNIN_HELP = {
-    "rejected": (
-        "Mindbody rejected Beth's password, so auto-booking is paused "
-        "until the GitHub secret changes (retrying could lock her "
-        "account). Fix it with:\n\n"
-        "  gh secret set MINDBODY_PASSWORD --repo "
-        "connordy8/tice-creek-calendar\n" + RESET_HELP),
-    "otp": (
-        "Mindbody asked for a verification code it emailed to Beth. The "
-        "bot can't get past that, so sign-in is paused (a day the first "
-        "time, longer if it keeps happening, then until reset). Each "
-        "attempt emails Beth a code she didn't ask for.\n" + RESET_HELP),
-    "locked": (
-        "Mindbody said there were too many attempts or the account is "
-        "locked. Sign-in is paused for a day (longer if it repeats). Beth "
-        "may want to check she can sign in to the Mindbody app.\n"
-        + RESET_HELP),
-    "stuck": (
-        "Mindbody's sign-in page didn't behave as expected (it may have "
-        "changed). Sign-in is paused for 6 hours (longer if it repeats); "
-        "screenshots attached.\n" + RESET_HELP),
+    "rejected": ("Mindbody rejected Beth's password, so booking is paused "
+                 "until the MINDBODY_PASSWORD secret changes (retrying could "
+                 "lock her account): gh secret set MINDBODY_PASSWORD."),
+    "otp": ("Mindbody asked for a code it emailed to Beth, so sign-in is "
+            "paused a day (longer if it repeats, then until reset)."
+            + RESET_HELP),
+    "locked": ("Mindbody said too many attempts or a locked account, so "
+               "sign-in is paused a day (longer if it repeats)."
+               + RESET_HELP),
+    "stuck": ("Mindbody's sign-in page didn't behave as expected (it may "
+              "have changed), so sign-in is paused 6 hours (longer if it "
+              "repeats)." + RESET_HELP),
 }
 
 
@@ -1413,162 +1534,206 @@ def _record(state, cls, ctype, result, error=""):
         **({"error": _mask(error)[:160]} if error else {})}
 
 
+def _note_phone_only(state, cls, now):
+    """Mindbody won't sell Beth this kind of class online: her calendar
+    says to call, and the bot tries it online again in a few days."""
+    key = service_key(cls)
+    old = state["phone_only"].get(key) or {}
+    stamp = now.isoformat(timespec="seconds")
+    if old.get("status") != "phone-only":
+        log.warning("  Mindbody says to call for %s: her calendar will say "
+                    "to call, and the bot will try online again in %d days",
+                    cls["name"], PHONE_ONLY_RECHECK_DAYS)
+        old = {"since": stamp}
+    state["phone_only"][key] = {"name": cls["name"], "status": "phone-only",
+                                "since": old["since"], "checked": stamp}
+
+
+def _note_online(state, cls, now):
+    """It booked online: stop saying to call for this kind of class."""
+    p = state["phone_only"].get(service_key(cls))
+    if p and p.get("status") == "phone-only":
+        p.update(status="online", checked=now.isoformat(timespec="seconds"))
+        log.info("  %s books online again", cls["name"])
+
+
+def _checked(state, cls, outcome, now):
+    """Record a check on a booking that may or may not have gone
+    through: "held" (Mindbody says she's booked: it gets the ✅), "not
+    held" (it didn't go through: the rules may book it again) or
+    "unknown" (a problem once the checks run out)."""
+    cid = cls["mindbody_id"]
+    rec = state["bookings"].get(cid)
+    if rec is None:
+        return  # pruned meanwhile: nothing left to settle
+    rec["checks"] = rec.get("checks", 0) + 1
+    rec["checked_at"] = now.isoformat()
+    log.info("  Check: %s", outcome)
+    if outcome == "held":
+        rec.update(result="booked", verified=now.isoformat())
+    elif outcome == "not held":
+        rec.update(result="error", error="checked: not booked")
+    elif rec["checks"] >= VERIFY_MAX_CHECKS:
+        problem(state, "unsure:" + cid, "Can't tell whether {} went "
+                "through ({} checks); it counts toward that day's classes"
+                .format(_describe(cls), rec["checks"]), now)
+        return
+    else:
+        return
+    resolved(state, "book:" + cid, now)
+    resolved(state, "unsure:" + cid, now)
+
+
+# What a check (book(check_only=True)) says about a booking that may or
+# may not have gone through
+CHECK_OUTCOME = {"already": "held", "not-held": "not held",
+                 "phone-only": "not held"}
+
+
+def _after(state, cls, ctype, result, check, now=None):
+    """Record what booking (or checking) one class found."""
+    now = now or _now()
+    cid = cls["mindbody_id"]
+    if check:
+        _checked(state, cls, CHECK_OUTCOME.get(result, "unknown"), now)
+        if result == "phone-only":
+            _note_phone_only(state, cls, now)
+        return
+    if result == "booked":
+        _record(state, cls, ctype, "booked")
+        _note_online(state, cls, now)
+    elif result == "already":
+        _record(state, cls, ctype, "booked-by-beth")
+    elif result == "maybe":
+        # Counts toward the day (she may hold it); a later run checks
+        _record(state, cls, ctype, "maybe-booked")
+    elif result in ("phone-only", "call-to-book"):
+        _record(state, cls, ctype, "phone-only")
+        if result == "phone-only":
+            _note_phone_only(state, cls, now)
+    elif result == "unavailable":
+        _record(state, cls, ctype, "unavailable")
+    else:
+        return
+    resolved(state, "book:" + cid, now)
+
+
 def find_targets(state, rules, now, only_id=None):
+    """What to do now: bookings to check on (verify_targets), then the
+    classes to book (plan)."""
     classes, errors = fetch_classes()
-    ok = True
-    for label, err in errors.items():
-        log.error("Schedule %s failed: %s", label, err)
-        ok &= alert(state, "schedule:" + label,
-                    "Auto-book: can't read the {} schedule".format(label),
-                    "The Tice Creek {} schedule couldn't be read, so no "
-                    "{} classes can be auto-booked until it's fixed.\n\n"
-                    "Error: {}".format(label, label, err))
+    for label in tice_schedule.SCHEDULE_PAGES:
+        if label in errors:
+            log.error("Schedule %s failed: %s", label, errors[label])
+            problem(state, "schedule:" + label, "Couldn't read the Tice "
+                    "Creek {} schedule, so its classes can't be booked: {}"
+                    .format(label, errors[label][:200]), now)
+        else:
+            resolved(state, "schedule:" + label, now)
     mine = [c for c in classes if class_type(c, rules)]
     log.info("Beth's auto-book classes on the schedule:")
     for c in sorted(mine, key=lambda c: c["start_iso"]):
-        log.info("  %s  %s", _describe(c), due_reason(c, rules, now) or "")
+        log.info("  %s  %s%s", _describe(c), due_reason(c, rules, now) or "",
+                 " (call to book)" if phone_only(state, c, now) else "")
+    checks = [] if only_id else verify_targets(classes, state, rules, now)
     candidates = [c for c in mine if due_reason(c, rules, now)
                   or c["mindbody_id"] == only_id]
     if not candidates:
-        return [], ok
+        return checks
     dates = sorted(c["date"] for c in candidates)
     events = beths_events(dates[0], dates[-1])
-    return plan(classes, rules, now, state, events, only_id=only_id), ok
-
-
-def _failure_email(cls, e, shots, committed):
-    detail = getattr(e, "detail", "")
-    if committed:
-        what = ("It pressed 'Confirm booking' but didn't see Mindbody's "
-                "'You're booked!'. It won't retry this class, and the class "
-                "counts toward that day's limits in case it went through. "
-                "Beth may want to check the Mindbody app.")
-    elif getattr(e, "kind", "") == "blocked":
-        what = ("Mindbody wanted something the bot won't do on its own, so "
-                "nothing was booked and it won't retry this class. Beth can "
-                "sign up herself in the Mindbody app.")
-    else:
-        what = ("Nothing was booked (it never reached 'Confirm booking'). It "
-                "will retry a couple of times.")
-    return ("Tried to sign Beth up for {}.\n\nWhat happened: {}\n\n{}{}"
-            .format(_describe(cls), _scrub(str(e)), what,
-                    "\n\nScreen text:\n" + _scrub(detail) if detail else ""))
+    return checks + plan(classes, rules, now, state, events, only_id=only_id)
 
 
 def book_all(state, targets, dry_run, rules):
-    """Book each target in one browser session. Returns False if an
-    alert couldn't be delivered."""
-    ok = True
+    """Book each target in one browser session ("verify" targets are
+    only checked, never booked)."""
     reset = rules.get("signin_reset", 0)
     paused = signin_paused(state, _now(), reset)
     if paused:
         log.warning("Sign-in is paused (%s); not booking", paused)
-        return alert(state, "signin-paused", "Auto-book paused",
-                     "Classes are due but sign-in is paused: {}\n\n{}".format(
-                         paused, SIGNIN_HELP.get(
-                             state["signin_pause"].get("kind"), "")))
+        problem(state, "signin", "Classes are due but sign-in is paused: "
+                "{}. {}".format(paused, SIGNIN_HELP.get(
+                    state["signin_pause"].get("kind"), "")))
+        return
     with Booker(dry_run=dry_run,
                 min_lead_minutes=rules["min_lead_minutes"]) as booker:
         for cls, ctype, reason in targets:
-            log.info("Booking %s [%s]%s", _describe(cls), reason,
-                     " (dry run)" if dry_run else "")
-            booker.shots = []
+            check = reason == "verify"
+            log.info("%s %s [%s]%s", "Checking" if check else "Booking",
+                     _describe(cls), reason, " (dry run)" if dry_run else "")
             try:
-                result = booker.book(cls)
+                result = booker.book(cls, check_only=check)
             except SignInError as e:
                 log.error("  Sign-in failed: %s", e)
                 if not dry_run:
                     pause_signin(state, e, _now(), reset)
-                ok &= alert(state, "signin:" + e.kind,
-                            "Auto-book can't sign in to Mindbody",
-                            "{}\n\n{}".format(e, SIGNIN_HELP[e.kind]),
-                            booker.shots,
-                            every_hours=0 if e.kind == "rejected"
-                            else ALERT_EVERY_HOURS)
+                problem(state, "signin", "{}. {}".format(
+                    e, SIGNIN_HELP.get(e.kind, "")))
                 save_state(state)
-                return ok
+                return
             except Exception as e:
-                committed = booker.confirm_pressed
-                kind = getattr(e, "kind", "error")
-                msg = str(e) if isinstance(e, BookingError) else \
-                    "{} ({})".format(type(e).__name__,
-                                     str(e).split("\n")[0][:120])
-                result = ("failed" if committed else
-                          "blocked" if kind == "blocked" else "error")
-                log.error("  Booking %s: %s", result, _mask(msg)[:300])
-                if not dry_run:
+                ours = isinstance(e, BookingError)
+                msg = str(e) if ours else "{} ({})".format(
+                    type(e).__name__, _mask(str(e).split("\n")[0])[:120])
+                log.error("  %s: %s", "Check failed" if check else
+                          "Booking failed", _mask(msg)[:300])
+                if not ours:
+                    log.error("  Where:\n%s", _where(e))
+                if dry_run:
+                    continue
+                if check:
+                    _checked(state, cls, "unknown", _now())
+                else:
+                    result = ("failed" if booker.confirm_pressed else
+                              "blocked" if getattr(e, "kind", "") == "blocked"
+                              else "error")
                     _record(state, cls, ctype, result,
-                            msg if isinstance(e, BookingError)
-                            else type(e).__name__)
-                subject = "Auto-book {}: {} {} {}".format(
-                    "FAILED" if committed else "couldn't book",
-                    cls["name"], cls["date"], cls["time"])
-                key = ("book:" + cls["mindbody_id"] if committed
-                       else "blocked:" + msg if kind == "blocked"
-                       else "error")
-                ok &= alert(state, key, subject,
-                            _failure_email(cls, e, booker.shots, committed),
-                            booker.shots,
-                            every_hours=0 if committed else ALERT_EVERY_HOURS)
+                            msg if ours else type(e).__name__)
+                    problem(state, "book:" + cls["mindbody_id"], "{} {}: {}"
+                            .format({"failed": "Pressed Confirm booking but "
+                                     "never saw \"You're booked!\" (a later "
+                                     "run checks) for",
+                                     "blocked": "Mindbody wanted something "
+                                     "the bot won't do (not retried) for",
+                                     "error": "Couldn't book (will retry)"}
+                                    [result], _describe(cls), msg[:160]))
                 save_state(state)
                 continue
             log.info("  Result: %s", result)
-            if result in ("booked", "already"):
-                _record(state, cls, ctype, "booked" if result == "booked"
-                        else "booked-by-beth")
-            elif result == "maybe":
-                # Counts toward the day (she may hold it); never retried
-                _record(state, cls, ctype, "maybe-booked")
-                ok &= alert(
-                    state, "maybe:" + cls["mindbody_id"],
-                    "Auto-book: Mindbody wouldn't book {} {}".format(
-                        cls["name"], cls["date"]),
-                    "Mindbody said {} 'can no longer be booked' (it says "
-                    "that when Beth may already have it, or it just filled "
-                    "up). The bot is treating it as possibly booked: it "
-                    "won't book another {} that day. Beth may want to check "
-                    "the Mindbody app.".format(_describe(cls), ctype),
-                    booker.shots, every_hours=0)
-            elif result == "unavailable" and not dry_run:
-                _record(state, cls, ctype, "unavailable")
-            elif result == "dry-run":
-                ok &= send_email(
-                    "Auto-book dry run: {} {}".format(cls["name"],
-                                                      cls["date"]),
-                    "Dry run reached Mindbody's 'Confirm booking' step for "
-                    "{} and stopped without pressing it. Nothing was "
-                    "booked. Screenshots attached.".format(_describe(cls)),
-                    booker.shots)
+            if not dry_run:
+                _after(state, cls, ctype, result, check)
             save_state(state)
-    return ok
+        if booker.signed_in:
+            resolved(state, "signin")
 
 
 def run_once(args, state, rules):
-    """Check once and book what's due. Returns False if an alert
-    couldn't be delivered."""
+    """Check once and book what's due."""
     now = _now()
-    targets, ok = find_targets(state, rules, now, only_id=args.class_id)
+    targets = find_targets(state, rules, now, only_id=args.class_id)
     if args.class_id:
         targets = [t for t in targets if t[0]["mindbody_id"] == args.class_id]
         if not targets:
             log.error("Class %s isn't one the rules would book (not one of "
                       "her classes, before 11 AM, too soon, full, or it "
                       "clashes/exceeds the day's limits)", args.class_id)
-            return ok
+            return
     if args.dry_run:
-        targets = targets[:1]
+        targets = [t for t in targets if t[2] != "verify"][:1]
     if not targets:
-        log.info("Nothing to book.")
-        return ok
+        log.info("Nothing to book or check.")
+        return
     for cls, ctype, reason in targets:
-        log.info("Due: %s [%s]", _describe(cls), reason)
+        log.info("%s: %s [%s]", "To check" if reason == "verify" else "Due",
+                 _describe(cls), reason)
     if args.check:
         out = os.environ.get("GITHUB_OUTPUT")
         if out:
             with open(out, "a") as f:
                 f.write("targets={}\n".format(len(targets)))
-        return ok
-    return book_all(state, targets, args.dry_run, rules) and ok
+        return
+    book_all(state, targets, args.dry_run, rules)
 
 
 def _at(now, hm):
@@ -1628,65 +1793,32 @@ def live_rules(current):
 
 
 def check_watch_health(state, now):
-    """Alert (weekly at most) if GitHub hasn't let an 8 AM watch run for
-    a few days: popular classes are only caught then."""
+    """Note a problem if GitHub hasn't let an 8 AM watch run for a few
+    days: popular classes are only caught then. (keep_running.py starts
+    a watch whenever any workflow runs early in the morning.)"""
     last = state.get("last_watch", "")
     if not last:
         state["last_watch"] = now.date().isoformat()  # start counting
-        return True
+        return
     if now < _at(now, WATCH_UNTIL):
-        return True
+        return
     if last >= (now.date() - timedelta(days=WATCH_MISSED_DAYS)).isoformat():
-        return True
-    return alert(state, "watch-missed", "Auto-book: no 8 AM watch lately",
-                 "GitHub hasn't started an early-morning auto-book run since "
-                 "{}. Day-before bookings still happen, but classes that "
-                 "fill up at the 8 AM opening (UJAM, Mat Yoga, Posture) "
-                 "won't be caught until it does.".format(last),
-                 every_hours=24 * 7)
-
-
-def check_sync_alive(state, now):
-    """Email Connor (daily at most) if the calendar sync workflow has
-    stopped running. CI only; skipped if someone turned it off."""
-    repo = os.environ.get("GITHUB_REPOSITORY")
-    if os.environ.get("GITHUB_ACTIONS") != "true" or not repo or \
-            not os.environ.get("GH_TOKEN"):
-        return True
-    import subprocess
-    gh = lambda *a: subprocess.run(["gh"] + list(a), check=True, timeout=30,
-                                   capture_output=True, text=True).stdout
-    try:
-        if gh("api", "repos/{}/actions/workflows/sync.yml".format(repo),
-              "--jq", ".state").strip() != "active":
-            return True
-        last = gh("run", "list", "--repo", repo, "--workflow", "sync.yml",
-                  "-L", "1", "--json", "createdAt", "--jq",
-                  '.[0].createdAt // ""').strip()
-    except Exception as e:
-        log.warning("Couldn't check the sync workflow (%s)", type(e).__name__)
-        return True
-    if not last:
-        return True
-    last = datetime.fromisoformat(last.replace("Z", "+00:00")).astimezone(
-        PACIFIC).replace(tzinfo=None)
-    if now - last < timedelta(hours=PEER_STALE_HOURS):
-        return True
-    return alert(state, "stale:sync", "Calendar sync has stopped running",
-                 "The 'Sync Tice Creek Schedule' workflow hasn't run since "
-                 "{}, so Beth's calendar isn't being updated (classes, "
-                 "movies, forwarded appointments). Check the Actions tab.\n"
-                 .format(last.strftime("%a %b %-d %-I:%M %p")))
+        return
+    problem(state, "watch-missed", "No 8 AM watch since {}: GitHub dropped "
+            "every early-morning run, so classes that fill at the 8 AM "
+            "opening can't be caught".format(last), now)
 
 
 def watch(args, state, rules):
     """Keep checking until 8:40 AM: every 10 min, then every 20 s from
-    7:40. Returns False if an alert couldn't be delivered."""
-    ok = True
+    7:40."""
     log.info("Watching until %02d:%02d Pacific", *WATCH_UNTIL)
     state["last_watch"] = _now().date().isoformat()
+    resolved(state, "watch-missed")
     unpushed = False
     rules_checked = time.monotonic()
+    tracked = lambda: json.dumps([state["bookings"], state["signin_pause"],
+                                  state["phone_only"]], sort_keys=True)
     while watching_now(_now()):
         if time.monotonic() - rules_checked >= 120:
             rules = live_rules(rules)
@@ -1694,33 +1826,38 @@ def watch(args, state, rules):
         if not rules["classes"] or not rules.get("enabled", True):
             log.info("Auto-booking was turned off; stopping the watch")
             break
-        before = json.dumps([state["bookings"], state["signin_pause"]],
-                            sort_keys=True)
+        before = tracked()
         try:
-            ok &= run_once(args, state, rules)
+            run_once(args, state, rules)
+            resolved(state, "crash")
         except Exception as e:
-            ok &= _crash_alert(state, e, "check failed")
+            _crash(state, e, "check failed")
         save_state(state)
-        if json.dumps([state["bookings"], state["signin_pause"]],
-                      sort_keys=True) != before or unpushed:
+        if tracked() != before or unpushed:
             unpushed = not push_state()
         now = _now()
         pause = WATCH_FAST_SECONDS if now >= _at(now, WATCH_RUSH) \
             else WATCH_SLOW_SECONDS
         time.sleep(max(1, min(pause, (_at(now, WATCH_UNTIL) - now)
                               .total_seconds())))
-    return ok
 
 
-def _crash_alert(state, e, what):
-    log.error("%s: %s", what, _mask("{}: {}".format(
-        type(e).__name__, str(e).split("\n")[0][:200])))
-    log.error(_mask(traceback.format_exc())[-1500:])
-    return alert(state, "crash:" + type(e).__name__, "Auto-book: " + what,
-                 _scrub("{}: {}: {}\n\nNo classes are being booked while "
-                        "this keeps happening.\n\n{}".format(
-                            what, type(e).__name__, e,
-                            traceback.format_exc())))
+def _where(e):
+    """Where an exception came from: file, line and code of each frame
+    (this public repo's code and its libraries), never its message."""
+    return "".join(traceback.format_tb(e.__traceback__))[-1500:]
+
+
+def _crash(state, e, what):
+    """Something unexpected: log it and note it as a problem. Only our
+    own messages go out unmasked (others could quote a signed-in page or
+    a URL with her calendar id)."""
+    text = str(e).split("\n")[0]
+    if not isinstance(e, (BookingError, ConfigError)):
+        text = _mask(text)
+    text = "{}: {}".format(type(e).__name__, text)[:200]
+    log.error("%s: %s\n%s", what, text, _where(e))
+    problem(state, "crash", "Auto-book {}: {}".format(what, text))
 
 
 def main():
@@ -1750,32 +1887,30 @@ def main():
     try:
         state = load_state()
     except Exception as e:
-        # Only a hand edit can break it (the bot writes atomically).
-        # Don't overwrite it, and don't email every run: the red run
-        # (GitHub's own email) flags it.
+        # Only a hand edit can break it (the bot writes atomically), and
+        # problems can't be noted without it: the one case that turns
+        # the run red. Don't overwrite it.
         log.error("autobook_state.json is unreadable (%s); fix or delete it",
                   type(e).__name__)
         sys.exit(1)
-    ok = True
+    # Everything else is noted in the state file's problems for the
+    # checks, and the run stays green: a red run makes GitHub email
+    # Connor, who asked for no emails.
     try:
         rules = load_rules()
         if not rules["classes"] or not rules.get("enabled", True):
             log.info("Auto-booking is turned off in config.yaml.")
             return
         if args.watch and watching_now(_now()) and not args.dry_run:
-            ok = watch(args, state, rules)
+            watch(args, state, rules)
         else:
-            ok = run_once(args, state, rules)
-            ok &= check_watch_health(state, _now())
-            ok &= check_sync_alive(state, _now())
+            run_once(args, state, rules)
+            resolved(state, "crash")
+            check_watch_health(state, _now())
         save_state(state)
     except Exception as e:
-        ok = _crash_alert(state, e, "crashed")
+        _crash(state, e, "crashed")
         _quiet(lambda: save_state(state))
-    # Exit non-zero only when Connor couldn't be told about a problem:
-    # GitHub's own failure email is then the backstop. Otherwise a
-    # broken Mindbody page would mean a red run every 10 minutes.
-    sys.exit(0 if ok else 1)
 
 
 if __name__ == "__main__":
