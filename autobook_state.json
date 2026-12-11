@@ -99,6 +99,17 @@
       "start": "2026-12-04T13:00",
       "time": "1:00 PM",
       "type": "zumba"
+    },
+    "cinst_11YcvdHLTnFb5uyo9": {
+      "at": "2026-12-10T19:23:38.997112",
+      "attempts": 1,
+      "date": "2026-12-11",
+      "end": "2026-12-11T13:50",
+      "name": "Zumba",
+      "result": "booked",
+      "start": "2026-12-11T13:00",
+      "time": "1:00 PM",
+      "type": "zumba"
     }
   },
   "last_watch": "2026-12-10",
