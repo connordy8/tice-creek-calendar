@@ -40,5 +40,33 @@
     "confidence": 0.85,
     "created": "2026-11-24 01:28",
     "original_class": "carol's zumba club"
+  },
+  {
+    "uid": "10ea228a86eee748",
+    "type": "cancel",
+    "title": "Carol's Zumba Club",
+    "date": "2026-12-24",
+    "start_time": "09:45",
+    "end_time": "",
+    "location": "Tice Creek Fitness Center",
+    "notes": "No class on Christmas Eve.",
+    "source": "Carol Lehr, Zumba Club schedule for the rest of 2026",
+    "confidence": 0.93,
+    "created": "2026-12-10 19:24",
+    "original_class": "carol's zumba club"
+  },
+  {
+    "uid": "d5764da02c6c6b11",
+    "type": "cancel",
+    "title": "Carol's Zumba Club",
+    "date": "2026-12-31",
+    "start_time": "09:45",
+    "end_time": "",
+    "location": "Tice Creek Fitness Center",
+    "notes": "No class on New Year's Eve.",
+    "source": "Carol Lehr, Zumba Club schedule for the rest of 2026",
+    "confidence": 0.93,
+    "created": "2026-12-10 19:24",
+    "original_class": "carol's zumba club"
   }
 ]
