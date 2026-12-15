@@ -11,17 +11,6 @@
       "time": "11:30 AM",
       "type": "aquacise"
     },
-    "cinst_11YcvdHLTnFb5rw7T": {
-      "at": "2026-11-21T23:10:37.893124",
-      "attempts": 1,
-      "date": "2026-11-23",
-      "end": "2026-11-23T12:20",
-      "name": "Aqua: Aquacise",
-      "result": "booked",
-      "start": "2026-11-23T11:30",
-      "time": "11:30 AM",
-      "type": "aquacise"
-    },
     "cinst_11YcvdHLTnFb5rwAW": {
       "at": "2026-12-07T08:03:06.212544",
       "attempts": 1,
@@ -64,6 +53,17 @@
       "name": "Zumba",
       "result": "booked",
       "start": "2026-12-09T17:30",
+      "time": "5:30 PM",
+      "type": "zumba"
+    },
+    "cinst_11YcvdHLTnFb5uyCZ": {
+      "at": "2026-12-15T00:16:32.643165",
+      "attempts": 1,
+      "date": "2026-12-16",
+      "end": "2026-12-16T18:20",
+      "name": "Zumba",
+      "result": "booked",
+      "start": "2026-12-16T17:30",
       "time": "5:30 PM",
       "type": "zumba"
     },
