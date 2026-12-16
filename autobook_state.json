@@ -11,6 +11,17 @@
       "time": "11:30 AM",
       "type": "aquacise"
     },
+    "cinst_11YcvdHLTnFb5iih7": {
+      "at": "2026-12-16T08:08:38.023553",
+      "attempts": 1,
+      "date": "2026-12-23",
+      "end": "2026-12-23T12:20",
+      "name": "Aqua: Aquacise",
+      "result": "booked",
+      "start": "2026-12-23T11:30",
+      "time": "11:30 AM",
+      "type": "aquacise"
+    },
     "cinst_11YcvdHLTnFb5rwAW": {
       "at": "2026-12-07T08:03:06.212544",
       "attempts": 1,
@@ -101,13 +112,13 @@
       "type": "zumba"
     }
   },
-  "last_watch": "2026-12-15",
+  "last_watch": "2026-12-16",
   "phone_only": {
     "csvc_11YcvdHLTnFb3spe9": {
-      "checked": "2026-12-09T08:03:52",
+      "checked": "2026-12-16T08:08:38",
       "name": "Aqua: Aquacise",
       "since": "2026-12-09T08:03:52",
-      "status": "phone-only"
+      "status": "online"
     }
   },
   "problems": {},
