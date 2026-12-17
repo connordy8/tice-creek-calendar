@@ -34,17 +34,6 @@
       "time": "11:30 AM",
       "type": "aquacise"
     },
-    "cinst_11YcvdHLTnFb5uv8Y": {
-      "at": "2026-11-18T08:07:34.592884",
-      "attempts": 1,
-      "date": "2026-11-25",
-      "end": "2026-11-25T13:50",
-      "name": "UJAM and Stretch",
-      "result": "booked",
-      "start": "2026-11-25T13:00",
-      "time": "1:00 PM",
-      "type": "ujam"
-    },
     "cinst_11YcvdHLTnFb5uyAX": {
       "at": "2026-12-01T14:01:15.930711",
       "attempts": 1,
@@ -121,6 +110,20 @@
       "status": "online"
     }
   },
-  "problems": {},
-  "signin_pause": {}
+  "problems": {
+    "signin": {
+      "count": 1,
+      "first": "2026-12-17T00:20:37",
+      "last": "2026-12-17T00:20:37",
+      "message": "Mindbody asked for a code it emailed to Beth. Mindbody asked for a code it emailed to Beth, so sign-in is paused a day (longer if it repeats, then until reset). To try again sooner without changing the password, change autobook.signin_reset in config.yaml to any new number."
+    }
+  },
+  "signin_pause": {
+    "count": 1,
+    "fingerprint": "a2fb31a0fa1a030b",
+    "kind": "otp",
+    "reason": "Mindbody asked for a code it emailed to Beth",
+    "since": "2026-12-17T00:20:37.061878",
+    "until": "2026-12-18T00:20:37.061878"
+  }
 }
