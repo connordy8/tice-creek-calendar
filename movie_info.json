@@ -20,6 +20,18 @@
   "title": "Ace Ventura",
   "year": "1995"
  },
+ "avedon|2026": {
+  "rt_score": "92%",
+  "rt_url": "https://www.rottentomatoes.com/m/avedon",
+  "title": "Avedon",
+  "year": "2026"
+ },
+ "bad day|2026": {
+  "rt_score": "33%",
+  "rt_url": "https://www.rottentomatoes.com/m/bad_day_2026",
+  "title": "Bad Day",
+  "year": "2026"
+ },
  "coat of many colors|2015": {
   "description": "In the Smoky Mountains of Tennessee in 1955, a young Dolly Parton grows up in a large, poor family. Her mother sews her a patchwork coat from rags, and Dolly wears it proudly even when classmates tease her. Meanwhile a family tragedy tests her parents' marriage and their faith.",
   "locked": true,
@@ -48,6 +60,12 @@
   "title": "Dirty Rotten Scoundrels",
   "year": "1988"
  },
+ "e t the extra terrestrial|1982": {
+  "rt_score": "99%",
+  "rt_url": "https://www.rottentomatoes.com/m/et_the_extraterrestrial",
+  "title": "E.T. The Extra-Terrestrial",
+  "year": "1982"
+ },
  "eternity|2025": {
   "description": "Eternity is a 2025 American fantasy romantic comedy film directed by David Freyne, who co-wrote the film with Pat Cunnane. The film stars Elizabeth Olsen as a woman forced to choose whom to spend eternity with in the afterlife: her second husband of 65 years, played by Miles Teller, or her first husband who died young, portrayed by Callum Turner. Da'Vine Joy Randolph, John Early, and Olga Merediz appear in supporting roles.",
   "rt_score": "76%",
@@ -59,6 +77,38 @@
   "description": "An episode of Netflix's Famous Last Words series: a 46-minute interview Gloria Steinem recorded in February 2025, held for release until after her death. She talks openly about founding Ms. magazine, her loves and family, conflicts inside the feminist movement and her regrets, and ends with a message to the next generation.",
   "locked": true,
   "title": "Famous Last Words-Gloria Steinem",
+  "year": "2026"
+ },
+ "for me and my gal|1942": {
+  "description": "For Me and My Gal is a 1942 American musical film directed by Busby Berkeley, and starring Judy Garland, George Murphy, Martha Eggerth, Ben Blue and Gene Kelly in his film debut. The film was written by Richard Sherman, Fred F. Finklehoffe and Sid Silvers, based on a story by Howard Emmett Rogers inspired by a true story about vaudeville actors Harry Palmer and Jo Hayden, when Palmer was drafted into World War I.",
+  "rt_score": "100%",
+  "rt_url": "https://www.rottentomatoes.com/m/for_me_and_my_gal",
+  "title": "For Me and My Gal",
+  "year": "1942"
+ },
+ "forget paris|1995": {
+  "description": "Forget Paris is a 1995 American romantic comedy film produced, co-written, and directed by Billy Crystal. The film stars Crystal as an NBA referee and Debra Winger as an American airline executive based in Paris who meet under unusual circumstances and fall in love, though their relationship faces several setbacks.",
+  "rt_score": "53%",
+  "rt_url": "https://www.rottentomatoes.com/m/forget_paris",
+  "title": "Forget Paris",
+  "year": "1995"
+ },
+ "from russia with love|1963": {
+  "rt_score": "97%",
+  "rt_url": "https://www.rottentomatoes.com/m/from_russia_with_love",
+  "title": "From Russia With Love",
+  "year": "1963"
+ },
+ "gentlemen prefer blondes|1953": {
+  "description": "Gentlemen Prefer Blondes is a 1953 American musical comedy film directed by Howard Hawks and written by Charles Lederer. The film is based on the 1949 stage musical of the same name, which in turn is based on the 1925 novel of the same name by Anita Loos. The film stars Jane Russell and Marilyn Monroe, with Charles Coburn, Elliott Reid, Tommy Noonan, George Winslow, Taylor Holmes and Norma Varden in supporting roles.",
+  "rt_score": "88%",
+  "rt_url": "https://www.rottentomatoes.com/m/gentlemen_prefer_blondes",
+  "title": "Gentlemen Prefer Blondes",
+  "year": "1953"
+ },
+ "give me some sugah|2026": {
+  "description": "Give Me Some Sugah is a 2026 American drama film directed by Tasha Smith and written by Randy Brown. It is based on the true story of Chicago bakery owner Lenore Lindsey and produced by DeVon Franklin and Tyler Perry. It stars Taraji P.",
+  "title": "Give Me Some Sugah",
   "year": "2026"
  },
  "going in style|2017": {
@@ -74,12 +124,25 @@
   "title": "Good Fortune",
   "year": "2025"
  },
+ "heart of the beast|2026": {
+  "rt_score": "84%",
+  "rt_url": "https://www.rottentomatoes.com/m/heart_of_the_beast",
+  "title": "Heart of The Beast",
+  "year": "2026"
+ },
  "it s a wonderful life|1946": {
   "description": "It's a Wonderful Life is a 1946 American Christmas fantasy drama film directed and produced by Frank Capra. It is based on the short story and booklet \"The Greatest Gift\", self-published by Philip Van Doren Stern in 1943, which itself is loosely based on the 1843 Charles Dickens novella A Christmas Carol.",
   "rt_score": "94%",
   "rt_url": "https://www.rottentomatoes.com/m/its_a_wonderful_life",
   "title": "It's A Wonderful Life",
   "year": "1946"
+ },
+ "la bola negra|2026": {
+  "description": "La bola negra, also known as The Black Ball, is a 2026 queer epic drama film directed by Javier Calvo and Javier Ambrossi, from a screenplay they co-wrote with Alberto Conejero, inspired by the incomplete play of the same name by Federico García Lorca and Conejero's play La piedra oscura. The story hops between timelines to explore the connections between the plight of a conscript (Guitarricadelafuente) in the face of being tasked to watch over prisoner of war Rafael Rodríguez Rapún in 1937; ...",
+  "rt_score": "87%",
+  "rt_url": "https://www.rottentomatoes.com/m/la_bola_negra",
+  "title": "La Bola Negra",
+  "year": "2026"
  },
  "love the coopers|2015": {
   "description": "Love the Coopers is a 2015 American Christmas comedy-drama film directed by Jessie Nelson and written by Steven Rogers. The film stars an ensemble cast, including Alan Arkin, John Goodman, Ed Helms, Diane Keaton, Jake Lacy, Anthony Mackie, Amanda Seyfried, June Squibb, Marisa Tomei, Timothée Chalamet, Olivia Wilde and features the voice of Steve Martin.",
@@ -100,6 +163,13 @@
   "title": "Miracle on 34th St.",
   "year": "1947"
  },
+ "my oxford year|2025": {
+  "description": "My Oxford Year is a 2025 romantic comedy-drama film directed by Iain Morris and written by Allison Burnett and Melissa Osborne, based on the novel of the same name by Julia Whelan, which was adapted from Burnett's original screenplay. It stars Sofia Carson and Corey Mylchreest.",
+  "rt_score": "31%",
+  "rt_url": "https://www.rottentomatoes.com/m/my_oxford_year",
+  "title": "My Oxford Year",
+  "year": "2025"
+ },
  "no pressure|2024": {
   "description": "No Pressure is a 2024 Polish romantic comedy film directed by Bartosz Prokopowicz that was released on Netflix on 27 March 2024.",
   "title": "No Pressure",
@@ -109,6 +179,12 @@
   "description": "Now You See Me: Now You Don't is a 2025 American heist film directed by Ruben Fleischer from a screenplay by Michael Lesslie, the writing duo of Paul Wernick and Rhett Reese, and Seth Grahame-Smith, based on a story by Eric Warren Singer and Lesslie. The film is the sequel to Now You See Me 2 (2016) and the third installment in the Now You See Me film series. The cast includes Jesse Eisenberg, Woody Harrelson, Dave Franco, Isla Fisher, Lizzy Caplan, and Morgan Freeman returning from previous ...",
   "title": "Now You See Me 3",
   "year": "2025"
+ },
+ "ocean s 8|2018": {
+  "rt_score": "69%",
+  "rt_url": "https://www.rottentomatoes.com/m/oceans_8",
+  "title": "Ocean's 8",
+  "year": "2018"
  },
  "on the waterfront|1954": {
   "description": "On the Waterfront is a 1954 American crime drama film, directed by Elia Kazan and written by Budd Schulberg. It stars Marlon Brando, and features Karl Malden, Lee J. Cobb, Rod Steiger, Pat Henning and Eva Marie Saint in her film debut.",
@@ -158,6 +234,25 @@
   "title": "Steel Magnolias",
   "year": "1989"
  },
+ "the bend in the river|2025": {
+  "rt_score": "100%",
+  "rt_url": "https://www.rottentomatoes.com/m/the_bend_in_the_river",
+  "title": "The Bend In The River",
+  "year": "2025"
+ },
+ "the cider house rules|1999": {
+  "description": "The Cider House Rules is a 1999 American drama film directed by Lasse Hallström from a screenplay by John Irving, based on Irving's 1985 novel. Its story follows Homer Wells, who lives in a World War II–era Maine orphanage run by a doctor who trains him to be an OB/GYN, and his journey after leaving the orphanage. The film stars Tobey Maguire, Charlize Theron, Delroy Lindo, Paul Rudd, Michael Caine, Jane Alexander, Kathy Baker, Kieran Culkin, Heavy D, Kate Nelligan, and Erykah Badu.",
+  "rt_score": "71%",
+  "rt_url": "https://www.rottentomatoes.com/m/cider_house_rules",
+  "title": "The Cider House Rules",
+  "year": "1999"
+ },
+ "the good liar|2019": {
+  "rt_score": "64%",
+  "rt_url": "https://www.rottentomatoes.com/m/the_good_liar",
+  "title": "The Good Liar",
+  "year": "2019"
+ },
  "the invite|2026": {
   "description": "The Invite is a 2026 American sex comedy drama film directed by Olivia Wilde from a screenplay by Will McCormack and Rashida Jones. It is an English-language remake of the 2020 Spanish film The People Upstairs (Sentimental) by Cesc Gay. The film stars Seth Rogen, Wilde, Penélope Cruz, and Edward Norton.",
   "rt_score": "96%",
@@ -206,6 +301,12 @@
   "rt_score": "46%",
   "title": "The Whisper Man",
   "year": "2026"
+ },
+ "ticket to paradise|2022": {
+  "rt_score": "57%",
+  "rt_url": "https://www.rottentomatoes.com/m/ticket_to_paradise_2022",
+  "title": "Ticket To Paradise",
+  "year": "2022"
  },
  "toy story 5|2026": {
   "description": "Woody, Buzz, Jessie and the rest of the toys face a new kind of rival when Lilypad, a tablet, shows up in Bonnie's life. The gadget has its own ideas about how a kid should spend playtime. The toys have to work out whether old-fashioned play still has a place as screens take over.",
