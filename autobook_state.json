@@ -101,7 +101,7 @@
       "type": "zumba"
     }
   },
-  "last_watch": "2026-12-16",
+  "last_watch": "2026-12-17",
   "phone_only": {
     "csvc_11YcvdHLTnFb3spe9": {
       "checked": "2026-12-16T08:08:38",
@@ -112,10 +112,10 @@
   },
   "problems": {
     "signin": {
-      "count": 1,
+      "count": 182,
       "first": "2026-12-17T00:20:37",
-      "last": "2026-12-17T00:20:37",
-      "message": "Mindbody asked for a code it emailed to Beth. Mindbody asked for a code it emailed to Beth, so sign-in is paused a day (longer if it repeats, then until reset). To try again sooner without changing the password, change autobook.signin_reset in config.yaml to any new number."
+      "last": "2026-12-17T08:40:00",
+      "message": "Classes are due but sign-in is paused: Mindbody asked for a code it emailed to Beth. Mindbody asked for a code it emailed to Beth, so sign-in is paused a day (longer if it repeats, then until reset). To try again sooner without changing the password, change autobook.signin_reset in config.yaml to an"
     }
   },
   "signin_pause": {
