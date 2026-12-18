@@ -112,10 +112,10 @@
   },
   "problems": {
     "signin": {
-      "count": 193,
+      "count": 369,
       "first": "2026-12-17T00:20:37",
-      "last": "2026-12-18T03:06:07",
-      "message": "Mindbody asked for a code it emailed to Beth. Mindbody asked for a code it emailed to Beth, so sign-in is paused a day (longer if it repeats, then until reset). To try again sooner without changing the password, change autobook.signin_reset in config.yaml to any new number."
+      "last": "2026-12-18T08:39:56",
+      "message": "Classes are due but sign-in is paused: Mindbody asked for a code it emailed to Beth. Mindbody asked for a code it emailed to Beth, so sign-in is paused a day (longer if it repeats, then until reset). To try again sooner without changing the password, change autobook.signin_reset in config.yaml to an"
     }
   },
   "signin_pause": {
