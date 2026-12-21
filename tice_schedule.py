@@ -106,9 +106,12 @@ def resolve_widget_id(label):
             return m.group(1)
         log.warning("  Couldn't discover widget id for %s; using fallback",
                     label)
+        _resolved[label] = FALLBACK_WIDGET_IDS[label]
     except Exception as e:
         log.warning("  Widget discovery for %s failed (%s); using fallback",
                     label, e)
+        # For the rest of this run: each failed lookup can cost 90 s
+        _resolved[label] = FALLBACK_WIDGET_IDS[label]
     return FALLBACK_WIDGET_IDS[label]
 
 
@@ -396,7 +399,14 @@ def fetch_day(label, day):
         except Exception:
             if fresh:
                 raise  # not just a stale token (Mindbody redeployed)
-    return [c for c in (normalize(r, label) for r in raw) if c["date"] == day]
+    out = []
+    for r in raw:
+        try:
+            out.append(normalize(r, label))
+        except Exception as e:  # one odd class mustn't hide the rest
+            log.warning("  Skipping unparseable class %s: %s",
+                        r.get("name", "?"), e)
+    return [c for c in out if c["date"] == day]
 
 
 def fetch_all():

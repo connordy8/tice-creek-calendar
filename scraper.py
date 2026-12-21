@@ -76,8 +76,9 @@ def load_config(path="config.yaml"):
 #   - <div class="bw-session__staff">CATHY STEEN</div>
 
 def filter_classes(classes, config):
-    raw_include = config.get("include_classes", [])
-    exclude = [c.lower().strip() for c in config.get("exclude_classes", []) if c]
+    raw_include = config.get("include_classes") or []
+    exclude = [c.lower().strip() for c in
+               config.get("exclude_classes") or [] if c]
     earliest = config.get("earliest_hour")
     latest = config.get("latest_hour")
     # e.g. {"zumba": 10}: Zumba is worth getting up for at 10 AM
@@ -1556,7 +1557,66 @@ def apply_manual_events(classes, manual_events):
 # Discovery mode
 # =========================================================================
 
+SYNC_STATE_FILE = Path("sync_state.json")
+
+
+def note_failures(failures, path=SYNC_STATE_FILE, crashed=False):
+    """Remember which sources are failing (the state file's "problems",
+    committed by sync.yml) and email Connor if one stays broken: see
+    problems.py. crashed: the run died partway, so sources that aren't
+    listed weren't necessarily fine. CI only."""
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    try:
+        from keep_running import booking_switched_on, has_schedule
+        from problems import (check_alive, email_problems, open_problems,
+                              problem, resolved)
+        state = json.loads(path.read_text()) if path.exists() else {}
+        state.setdefault("problems", {})
+        before = json.dumps(state, sort_keys=True)
+        booking = booking_switched_on() and has_schedule("autobook.yml")
+        failing = {}
+        for f in failures:
+            source, _, why = f.partition(":")
+            # The auto-booker reads the same schedule and emails about it
+            kind = "tice:" if booking and source.startswith("Tice Creek") \
+                else "sync:"
+            # Only the kind of error: this file is public
+            failing[kind + source] = "{} isn't updating on her " \
+                "calendar ({})".format(source, " ".join(why.split())[:80]
+                                       or "see the sync log")
+        for key, message in failing.items():
+            problem(state, key, message)
+        for key in list(open_problems(state)):
+            if key.startswith(("sync:", "tice:")) and key not in failing \
+                    and not crashed:
+                resolved(state, key)
+        if booking:
+            check_alive(state, "autobook.yml", "The class auto-booker")
+        else:
+            resolved(state, "stale:autobook.yml")
+        email_problems(state, "The calendar sync")
+        if json.dumps(state, sort_keys=True) != before:
+            path.write_text(json.dumps(state, indent=2, sort_keys=True)
+                            + "\n")
+    except Exception:
+        log.exception("Couldn't note the sync's problems")
+
+
 def main():
+    """Run the sync; if it dies partway, note that too."""
+    try:
+        sync()
+    except SystemExit:
+        raise
+    except Exception as e:
+        log.exception("The sync crashed")
+        note_failures(["The whole sync: {}".format(type(e).__name__)],
+                      crashed=True)
+        sys.exit(1)
+
+
+def sync():
     """Scrape every source and sync to Beth's calendar.
 
     Each source (Tice Creek classes, Rossmoor movies/concerts) succeeds
@@ -1658,6 +1718,7 @@ def main():
         log.info("\u2705 Calendar -> {} ({:,} bytes, {} events)".format(
             combined_file, combined_file.stat().st_size, total_count))
 
+    note_failures(failures)
     if failures:
         log.error("")
         log.error("Sync finished with problems:")

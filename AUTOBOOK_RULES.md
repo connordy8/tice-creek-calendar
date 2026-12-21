@@ -27,7 +27,7 @@ Never sign her up for anything else.
 ## When to sign her up
 
 - **The day before the class.** If that was missed, signing up on the day is fine.
-- **Earlier only if the class is almost full**: 2 or fewer spots left. Sign-up opens 7 days ahead at 8 AM, and some classes (UJAM, Mat Yoga, Posture) fill within minutes. Those may need to be caught right at 8 AM.
+- **Earlier only if the class is almost full**: 2 or fewer spots left for *online* sign-up (Mindbody shows that number; the gym keeps other spots for phone sign-ups). Sign-up opens 7 days ahead at 8 AM, and some classes (UJAM, Mat Yoga, Posture) fill within minutes. Those need to be caught right at 8 AM.
 - **Never a class that starts before 11 AM.** She's not a morning person.
 - **Never a class starting within 2 hours.** She needs time to notice it and get there.
 
@@ -35,7 +35,7 @@ Never sign her up for anything else.
 
 - **At most 2 classes a day.** Classes she signed up for herself count toward the 2.
 - **At most one of each class a day.** If there are two Zumbas, pick the later one.
-- If more classes qualify than fit, go by the priority order above.
+- If more classes qualify than fit, go by the priority order above. When signing up early, keep room for a higher-priority class that day she can still get (Zumba is usually booked the day before).
 - **Nothing that overlaps** another class or anything else on her calendar (appointments, trips). Leave at least 15 minutes between things.
 
 ## Never
@@ -48,7 +48,7 @@ Never sign her up for anything else.
 
 ## When something goes wrong
 
-Don't email anyone (Connor, Dec 2026: "stop sending me emails. Do the checks yourself"). Fix what the bot can by itself, and note the rest where the calendar check (`calendar_audit.py`) lists it:
+Don't send routine emails (Connor, Dec 2026: "stop sending me emails. Do the checks yourself"). Fix what the bot can by itself, and note the rest where the calendar check (`calendar_audit.py`) lists it. The one exception: if sign-ups or the calendar have actually stopped working, email Connor once, and remind him every 3 days until it's fixed.
 
 - A sign-up that fails is retried a few times.
 - If it's unclear whether a sign-up went through, check on Mindbody, and never book it twice.

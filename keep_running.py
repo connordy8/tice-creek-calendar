@@ -16,8 +16,8 @@ restarts the others when they're overdue (Pacific time):
 It also re-enables these workflows (GitHub turns scheduled workflows off
 after 60 days without commits; re-enabling resets that), but never one
 someone turned off by hand, and it doesn't restart the booker while
-config.yaml or a commented-out schedule has it off. Nothing is emailed;
-it only logs what it did.
+config.yaml or a commented-out schedule has it off. It only logs
+what it did.
 
   python keep_running.py             (in CI: GH_TOKEN with actions: write)
   python keep_running.py --dry-run   (say what it would do)

@@ -43,6 +43,10 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # Not the triggering commit: a run that queued behind another
+          # must start from what that one pushed
+          ref: main
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -66,14 +70,17 @@ jobs:
 
       # Each source syncs independently; this step goes red if any
       # source failed, after syncing everything that worked. The run
-      # itself stays green (a red run makes GitHub email Connor, who
-      # asked for no emails): calendar_audit.py reports source failures.
+      # itself stays green (a red run makes GitHub email Connor every
+      # time). Failures go in sync_state.json; problems.py emails him
+      # once if a source stays broken.
       - name: Scrape and sync calendar
         id: sync
         continue-on-error: true
         env:
           GOOGLE_SERVICE_ACCOUNT_KEY: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_KEY }}
           GOOGLE_CALENDAR_ID: ${{ secrets.GOOGLE_CALENDAR_ID }}
+          CALENDAR_EMAIL_PASSWORD: ${{ secrets.CALENDAR_EMAIL_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}   # is the auto-booker running?
         run: python scraper.py
 
       - name: Upload debug artifacts (on failure)
@@ -90,6 +97,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add manual_events.json movie_info.json
+          [ ! -f sync_state.json ] || git add sync_state.json
           if git diff --cached --quiet; then
             echo "Nothing to commit"
           else

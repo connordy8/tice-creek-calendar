@@ -17,9 +17,9 @@ name: Auto-Book Beth's Classes
 # keep_running.py, which starts this one (mode "auto") when GitHub has
 # dropped its runs, so any run of anything can bring the watch up.
 #
-# Nothing emails anyone: problems go in autobook_state.json's
-# "problems" (calendar_audit.py lists them), and runs stay green unless
-# the state file itself is unreadable.
+# Problems go in autobook_state.json's "problems" (calendar_audit.py
+# lists them), and runs stay green unless the state file itself is
+# unreadable. problems.py emails Connor once when it's really broken.
 
 on:
   schedule:
@@ -39,8 +39,11 @@ on:
       - "autobook_push_state.sh"
       - "autobook_ui_words.txt"
       - "test_autobook.py"
+      - "test_autobook_rush.py"
       - "config.yaml"
       - "tice_schedule.py"
+      - "problems.py"
+      - "notify.py"
       - "gcal_sync.py"
       - "requirements-autobook.txt"
       - ".github/workflows/autobook.yml"
@@ -104,6 +107,7 @@ jobs:
         timeout-minutes: 5
         run: |
           python test_autobook.py
+          python test_autobook_rush.py
           [ ! -f autobook_state.json ] || python -c "import json; json.load(open('autobook_state.json'))"
 
       # A change to Beth's preferences in config.yaml is flagged here (red
@@ -130,6 +134,8 @@ jobs:
         env:
           GOOGLE_SERVICE_ACCOUNT_KEY: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_KEY }}
           GOOGLE_CALENDAR_ID: ${{ secrets.GOOGLE_CALENDAR_ID }}
+          CALENDAR_EMAIL_PASSWORD: ${{ secrets.CALENDAR_EMAIL_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}   # is the calendar sync running?
         run: python autobook.py --check
 
       # Book on scheduled runs when something's due even if the check
@@ -160,6 +166,7 @@ jobs:
           MINDBODY_PASSWORD: ${{ secrets.MINDBODY_PASSWORD }}
           GOOGLE_SERVICE_ACCOUNT_KEY: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_KEY }}
           GOOGLE_CALENDAR_ID: ${{ secrets.GOOGLE_CALENDAR_ID }}
+          CALENDAR_EMAIL_PASSWORD: ${{ secrets.CALENDAR_EMAIL_PASSWORD }}
           GH_TOKEN: ${{ github.token }}   # live_rules: was it switched off?
         run: python autobook.py --watch
 
@@ -174,6 +181,7 @@ jobs:
           MINDBODY_PASSWORD: ${{ secrets.MINDBODY_PASSWORD }}
           GOOGLE_SERVICE_ACCOUNT_KEY: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_KEY }}
           GOOGLE_CALENDAR_ID: ${{ secrets.GOOGLE_CALENDAR_ID }}
+          CALENDAR_EMAIL_PASSWORD: ${{ secrets.CALENDAR_EMAIL_PASSWORD }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'dry-run' && '--dry-run' || '' }}
           CLASS_ID: ${{ inputs.class_id }}
         run: python autobook.py $DRY_RUN ${CLASS_ID:+--class-id "$CLASS_ID"}

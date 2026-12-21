@@ -504,7 +504,12 @@ def test_cart_verdicts():
     # passing errors are retried, not given up on
     assert v("An error occurred and this booking cannot be made.",
              ok_buttons)[0] == "retry"
-    assert v("Your session has expired", ok_buttons)[0] == "retry"
+    assert v("Your session has expired", ok_buttons)[0] == "lapsed"
+    # Someone else got it: definitely not booked, whatever was pressed
+    assert v("This time is no longer available. Choose another time.",
+             ok_buttons)[0] == "lost"
+    assert v("Unable to determine pricing for the selected service.",
+             ok_buttons)[0] == "phone"
     assert v("We're sorry, your booking failed.", ok_buttons)[0] == "retry"
     # "can no longer be booked" may mean she has it
     assert v("This can no longer be booked. You may already be booked for "
@@ -904,7 +909,7 @@ class _FakeBooker:
     def __exit__(self, *exc):
         pass
 
-    def book(self, c, check_only=False):
+    def book(self, c, check_only=False, ready=None):
         out = _FakeBooker.script[c["mindbody_id"]]
         if isinstance(out, tuple):
             self.confirm_pressed = out[1]
@@ -1029,17 +1034,160 @@ def test_crash_is_noted_not_emailed():
     assert not ab.open_problems(st)
 
 
-def test_nothing_sends_email():
-    # Connor asked for no emails (Dec 2026): notes go in the state file
-    # and the audit instead
+def test_only_breakage_is_emailed():
+    # Connor: no routine emails, but do email "if the system breaks"
     import notify
-    assert notify.send_email("x", "y") is True
-    here = Path(__file__).resolve()
-    for f in here.parent.glob("*.py"):
-        if f == here:
-            continue
+    import problems as pr
+    assert notify.send_email("x", "y") is True   # the old ones stay off
+    here = Path(__file__).resolve().parent
+    for f in here.glob("*.py"):
         text = f.read_text()
-        assert "smtplib" not in text and "SMTP(" not in text, f.name
+        if f.name not in ("notify.py", "test_autobook.py"):
+            assert "smtplib" not in text and "SMTP(" not in text, f.name
+        if f.name not in ("notify.py", "problems.py", "test_autobook.py"):
+            assert "email_connor" not in text, f.name
+
+    sent = []
+    send = lambda subject, body: sent.append((subject, body)) or True
+    st = {"problems": {}}
+    at = lambda h: NOW + timedelta(hours=h)
+    mail = lambda h: pr.email_problems(st, "Auto-booking", at(h), send)
+    mail(0)
+    assert not sent                                  # nothing wrong
+    # Sign-in down: at once, one email however often it's noted...
+    for h in (0, 1, 2, 30, 71):
+        pr.problem(st, "signin", "Mindbody wants a code", at(h))
+        mail(h)
+    assert len(sent) == 1 and "Mindbody wants a code" in sent[0][1]
+    mail(73)                                         # ...and a reminder
+    assert len(sent) == 2
+    pr.resolved(st, "signin", at(74))
+    mail(200)
+    assert len(sent) == 2
+    # A hiccup isn't worth one; an hour of it is
+    pr.problem(st, "schedule:aquatics", "Couldn't read it", at(200))
+    mail(200)
+    assert len(sent) == 2
+    pr.problem(st, "schedule:aquatics", "Couldn't read it", at(201.5))
+    mail(201.5)
+    assert len(sent) == 3
+    # One class that wouldn't book isn't an outage; two are
+    # (that is, once it has given up on them: failures it will retry
+    # don't count)
+    for k in "ab":
+        pr.problem(st, "book:" + k, "Couldn't book " + k, at(210))
+    mail(210)
+    assert len(sent) == 3
+    pr.problem(st, "book:a", "Couldn't book A", at(211), gave_up=True)
+    mail(211)
+    assert len(sent) == 3
+    pr.problem(st, "book:b", "Couldn't book B", at(212), gave_up=True)
+    mail(212)
+    assert len(sent) == 4 and "A" in sent[3][1] and "B" in sent[3][1]
+    # ...and they're over once the classes are
+    st["bookings"] = {"a": {"start": at(1).isoformat()}}
+    ab.settle(st, at(213))
+    assert not [k for k in pr.open_problems(st) if k.startswith("book:")]
+
+    # A failed send is tried again an hour later, not on every pass
+    tries = []
+    bad = lambda s, b: tries.append(1) and False
+    pr.problem(st, "crash", "boom", at(300))
+    for h in (302, 302.1, 302.5, 303.5):
+        pr.email_problems(st, "x", at(h), bad)
+    assert len(tries) == 2 and "emailed" not in st["problems"]["crash"]
+    # If email stays dead a day, one red run a day says so instead
+    env = os.environ.get("GITHUB_EVENT_NAME")
+    try:
+        os.environ["GITHUB_EVENT_NAME"] = "schedule"
+        assert not pr.mail_is_dead(st, at(310))
+        assert pr.mail_is_dead(st, at(330)) and \
+            not pr.mail_is_dead(st, at(330.5))
+        pr.email_problems(st, "x", at(331), send)
+        assert not pr.mail_is_dead(st, at(360))
+    finally:
+        os.environ.pop("GITHUB_EVENT_NAME")
+        if env:
+            os.environ["GITHUB_EVENT_NAME"] = env
+
+
+def test_sync_failures_are_noted_and_cleared():
+    import scraper
+    import problems as pr
+    env, send = dict(os.environ), pr.email_problems
+    os.environ["GITHUB_ACTIONS"] = "true"
+    os.environ.pop("GH_TOKEN", None)
+    pr.email_problems = lambda *a, **k: None
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "s.json"
+            scraper.note_failures([], p)
+            assert not p.exists()             # nothing to say, no commit
+            now = lambda: list(pr.open_problems(json.loads(p.read_text())))
+            scraper.note_failures(["Rossmoor movies/concerts: failed",
+                                   "Tice Creek aquatics: HTTP 500"], p)
+            # The auto-booker emails about Tice Creek; the sync needn't
+            assert now() == ["sync:Rossmoor movies/concerts",
+                             "tice:Tice Creek aquatics"]
+            assert not pr.to_email({"problems": {
+                "tice:x": {"first": "2026-01-01T00:00", "last":
+                           "2026-01-01T00:00"}}}, NOW)
+            # A run that died partway doesn't clear what it didn't reach
+            scraper.note_failures(["The whole sync: TypeError"], p,
+                                  crashed=True)
+            assert "sync:Rossmoor movies/concerts" in now() and \
+                "sync:The whole sync" in now()
+            scraper.note_failures([], p)
+            assert now() == []
+    finally:
+        pr.email_problems = send
+        os.environ.clear()
+        os.environ.update(env)
+
+
+def test_unclear_answers_count_unless_the_cart_was_hers():
+    # "It can no longer be booked" may mean she has it. Only with her own
+    # cart already open, and Confirm not pressed, does it mean it filled
+    keep = ab.wait_for_last_spots
+    c = cls(cid="u")
+
+    class Asks(_FakeBooker):
+        pressed = asked = False
+
+        def book(self, c, check_only=False, ready=None):
+            self.confirm_pressed = Asks.pressed
+            if Asks.asked:
+                ready()
+            return "maybe"
+    booker, ab.Booker = ab.Booker, Asks
+    clock, ab._now = ab._now, lambda: NOW
+    ab.wait_for_last_spots = lambda *a: "go"
+    try:
+        for asked, pressed, want in [(False, False, "maybe-booked"),
+                                     (True, True, "maybe-booked"),
+                                     (True, False, "unavailable")]:
+            Asks.asked, Asks.pressed = asked, pressed
+            st = state()
+            _in_temp_dir(lambda: ab.book_all(
+                st, [(c, "zumba", "prepare")], False, RULES))
+            assert st["bookings"]["u"]["result"] == want, (asked, pressed)
+    finally:
+        ab.Booker, ab.wait_for_last_spots, ab._now = booker, keep, clock
+
+
+def test_browser_that_wont_start_is_noted_until_it_does():
+    class Dead(_FakeBooker):
+        def __enter__(self):
+            raise OSError("no chromium")
+    keep, st = ab.Booker, state()
+    try:
+        ab.Booker = Dead
+        _in_temp_dir(lambda: ab.book_all(
+            st, [(cls(cid="z"), "zumba", "day before")], False, RULES))
+        assert list(ab.open_problems(st)) == ["browser"]
+        assert not st["bookings"]          # nothing was tried
+    finally:
+        ab.Booker = keep
 
 
 def test_gcal_says_to_call_for_phone_only_classes():

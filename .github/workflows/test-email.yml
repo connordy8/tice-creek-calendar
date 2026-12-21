@@ -1,0 +1,35 @@
+name: Test the "it's broken" email
+
+# Manual only. Sends Connor one email the way problems.py does when
+# booking or the calendar stops working (red if it can't be sent). Run it
+# after changing CALENDAR_EMAIL_PASSWORD.
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  email:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - env:
+          CALENDAR_EMAIL_PASSWORD: ${{ secrets.CALENDAR_EMAIL_PASSWORD }}
+        run: |
+          python - <<'PY'
+          import sys
+          from notify import email_connor
+          ok = email_connor("test: this is how you'd hear it's broken",
+                            "Nothing's wrong. This is a test of the email "
+                            "you get when Beth's class booking or calendar "
+                            "stops working: one when it breaks, and a "
+                            "reminder every 3 days until it's fixed.\n")
+          sys.exit(0 if ok else 1)
+          PY

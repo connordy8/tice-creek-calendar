@@ -105,7 +105,8 @@ DEFAULTS = dict(mode="hosted", label="Sign Up", book="Sign Up", message="",
                 success_delay=600, signin_error="", sso=False,
                 password_first=True, family=False, extra="",
                 confirm="Confirm booking", disabled="", late="",
-                done="complete")
+                done="complete", launch_dead=False, slow_done=False,
+                stale_rows=0)
 
 CLS = {"source": "group_fitness", "start_iso": "2026-10-20T17:30",
        "end_iso": "2026-10-20T18:20", "date": "2026-10-20", "day": "Tuesday",
@@ -127,6 +128,9 @@ SCENARIOS = [
      {"times": 2}, OK),
     ("new tab: dry run stops at Confirm", {}, {"dry_run": True},
      dict(want="dry-run", **NO)),
+    ("new tab: cart ready, waits for the moment", {}, {"ready": "go"}, OK),
+    ("new tab: cart ready, but the moment never comes", {}, {"ready": "no"},
+     dict(want="released", **NO)),
     ("new tab: check only leaves the cart", {}, {"check_only": True},
      dict(want="not-held", **NO)),
     ("new tab: wrong password",
@@ -140,6 +144,11 @@ SCENARIOS = [
      dict(error=(ab.SignInError, "otp"), **NO)),
     ("new tab: wants profile details", {"profile": True}, {},
      dict(error=(ab.SignInError, "stuck"), **NO)),
+    ("new tab: never loads", {"launch_dead": True}, {},
+     dict(error=(ab.BookingError, "error"), **NO)),
+    ("new tab: check on a class she holds",
+     {"message": "You are already booked for this class."},
+     {"check_only": True}, dict(want="already", **NO)),
     ("popup: password to booked", {"mode": "popup", "password_first": False},
      {}, OK),
     ("popup: already booked message",
@@ -168,6 +177,15 @@ SCENARIOS = [
      dict(error=ERROR, **NO)),
     ("cart: pressed, never confirmed", {"done": "nothing"}, {},
      dict(error=ERROR, pressed=True)),
+    ("cart: slow page after Confirm still counts as pressed",
+     {"slow_done": True}, {}, OK),
+    ("cart: someone else got it as Confirm was pressed",
+     {"done": "lost"}, {}, dict(want="unavailable", **NO)),
+    ("cart: session lapsed", {"extra": "<p>Your session expired. Sign in "
+     "again to continue.</p>"}, {}, dict(error=ERROR, **NO)),
+    ("cart: unclear answer after Confirm", {"done": "unclear"}, {},
+     dict(want="maybe", pressed=True)),
+    ("row: out-of-date page, then the real one", {"stale_rows": 1}, {}, OK),
     ("row: full", {"label": "Full"}, {}, dict(want="unavailable", **NO)),
     ("row: renamed book button", {"label": "Book", "book": "Book"}, {}, OK),
 ]
@@ -190,9 +208,27 @@ def run(scenario):
              (GO + "/api/auth-complete", COMPLETE),
              (CART + "/booking-options", OPTIONS), (CART + "/confirm", CONFIRM),
              (CART + "/complete", "<html><body><h1>You're booked!</h1></body></html>"),
+             (CART + "/lost", "<html><body><p>This time is no longer "
+              "available. Choose another time.</p></body></html>"),
+             (CART + "/unclear", "<html><body><p>This can no longer be "
+              "booked. You may already be booked for it.</p></body></html>"),
              (CART + "/nothing", "<html><body><h2>Processing</h2></body></html>")]
 
+    loads = [0]
+
     def answer(route):
+        url = route.request.url
+        if s["launch_dead"] and "/cart/launch/" in url:
+            return route.abort("connectionreset")
+        if s["slow_done"] and url.startswith(CART + "/complete"):
+            time.sleep(5)
+        if url.startswith(BASE):
+            loads[0] += 1
+            if loads[0] <= s["stale_rows"]:
+                old = dict(s, label="Unavailable")
+                return route.fulfill(
+                    status=200, content_type="text/html",
+                    body=SCHEDULE % dict(fill, S=json.dumps(old)))
         for prefix, html in pages:
             if route.request.url.startswith(prefix):
                 return route.fulfill(status=200, content_type="text/html",
@@ -200,14 +236,18 @@ def run(scenario):
         return route.abort()
 
     ab.CART_WAIT_SECONDS, ab.BOOKED_WAIT_SECONDS = 15, 10
-    ab.fresh_class = lambda cls: dict(cls, online_left=0, bookable=False)
+    ab.fresh_class = lambda cls: dict(cls, online_left=0, bookable=False) \
+        if not s["stale_rows"] else dict(cls)
     t, got, exc = time.time(), None, None
     with ab.Booker(dry_run=opts.get("dry_run", False)) as b:
         b.ctx.route("**/*", answer)
         b._widget_urls["group_fitness"] = BASE
         try:
             for _ in range(opts.get("times", 1)):
-                got = b.book(dict(CLS), check_only=opts.get("check_only", False))
+                ready = (lambda: time.sleep(20) or opts["ready"]) \
+                    if "ready" in opts else None
+                got = b.book(dict(CLS), ready=ready,
+                             check_only=opts.get("check_only", False))
         except Exception as e:
             exc = e
         pressed = b.confirm_pressed

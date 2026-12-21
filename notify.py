@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Problem notes for Beth's calendar system: logged, never emailed.
+"""Problem notes for Beth's calendar system: logged, not emailed, except
+email_connor, which only problems.py uses (when the system is broken).
 
-Connor asked for no emails (Dec 2026). The bots fix what they can
+Connor asked for no routine emails (Dec 2026). The bots fix what they can
 themselves (keep_running.py restarts stalled workflows; autobook.py
 checks unclear bookings on Mindbody), and calendar_audit.py lists what
 needs a person. These functions keep their old names so every caller
@@ -34,6 +35,32 @@ GITHUB_RUN_URL = (
     if os.environ.get("GITHUB_RUN_ID")
     else None
 )
+
+
+def email_connor(subject, body):
+    """Really send Connor an email. Only for "it's broken": see
+    problems.py, the one caller. True if it went."""
+    import smtplib
+    from email.mime.text import MIMEText
+    sender = os.environ.get("CALENDAR_EMAIL", "bethcalendarupdate@gmail.com")
+    password = os.environ.get("CALENDAR_EMAIL_PASSWORD")
+    if not password:
+        log.warning("Can't email Connor: CALENDAR_EMAIL_PASSWORD not set")
+        return False
+    msg = MIMEText(body + ("\nRun: " + GITHUB_RUN_URL + "\n"
+                           if GITHUB_RUN_URL else ""), "plain")
+    msg["Subject"] = "[Beth Calendar] " + subject
+    msg["From"] = "Beth Calendar Bot <{}>".format(sender)
+    msg["To"] = os.environ.get("ALERT_EMAIL", "connordy@gmail.com")
+    try:
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as server:
+            server.login(sender, password)
+            server.send_message(msg)
+    except Exception as e:
+        log.warning("Couldn't email Connor (%s)", type(e).__name__)
+        return False
+    log.info("Emailed Connor: %s", subject)
+    return True
 
 
 def send_email(subject, body, recipient=None):

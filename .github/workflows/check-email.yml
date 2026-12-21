@@ -39,6 +39,10 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # Not the triggering commit: a run that queued behind another
+          # must start from what that one pushed
+          ref: main
 
       - name: Set up Python
         uses: actions/setup-python@v5
