@@ -285,12 +285,16 @@ ROW_STATUS_PREFIXES = ("opens ", "members only")
 ROW_STATUS_END_RE = re.compile(r"(?:^|\s)({})\s*$".format("|".join(
     re.escape(s) for s in sorted(ROW_STATUS, key=len, reverse=True))), re.I)
 # Since Dec 17 2026 Sign Up opens a new tab: Mindbody makes the cart
-# there (/book/cart/launch/...), signs her in on its own page
+# there (/book/cart-launch/...), signs her in on its own page
 # (/book/auth/otp/...: email, then a code it emails her, or "Enter my
 # password instead"), and goes on to the cart in that same tab.
 _GO = r"^https://go\.mindbodyonline\.com/book/(?:[A-Za-z-]{2,5}/)?"
 CART_URL_RE = re.compile(_GO + r"cartv2/")
-HOSTED_URL_RE = re.compile(_GO + r"(?:cart/launch|auth)/")
+HOSTED_URL_RE = re.compile(_GO + r"(?:cart-launch|cart/launch|auth)/")
+# ...and what the older password window shows (its last page is on /api/)
+SIGNIN_WINDOW_RE = re.compile(
+    r"^https://(?:signin\.mindbodyonline\.com/|"
+    r"go\.mindbodyonline\.com/book/api/)")
 PASSWORD_INSTEAD_RE = re.compile(r"enter my password instead", re.I)
 # It can also stop to ask for missing details: only Beth can answer
 PROFILE_RE = re.compile(r"a bit more about you|complete profile", re.I)
@@ -1641,19 +1645,25 @@ class Booker:
 
     def _carries_booking(self, popup):
         """Is this new page the tab the booking goes on in (True), or a
-        sign-in window (False)? None if it never gets anywhere."""
+        sign-in window (False)? None if it never gets anywhere. Another
+        page of Mindbody's gets 15 s to turn into one of those; then
+        it's taken for the booking tab: no password goes in a page we
+        don't know."""
+        url = ""
         for _ in range(60):
             if _quiet(popup.is_closed, True):
                 return False
             if self._at(HOSTED_URL_RE, popup) or self._at(CART_URL_RE, popup):
                 return True
             url = _quiet(lambda: popup.url, "")
-            if re.match(r"https://(signin\.mindbodyonline\.com|"
-                        r"go\.mindbodyonline\.com/book/)", url):
+            if SIGNIN_WINDOW_RE.match(url):
                 return False
             if url.startswith("chrome-error:"):
                 return None
             _quiet(lambda: popup.wait_for_timeout(250))
+        if url.startswith("https://go.mindbodyonline.com/"):
+            self.note_screen(popup, "unknown-tab")
+            return True
         return None
 
     def book(self, cls, check_only=False, ready=None):
@@ -2103,11 +2113,11 @@ def book_all(state, targets, dry_run, rules, rush=None):
                     rush["released"].add(cls["mindbody_id"])
             except SignInError as e:
                 log.error("  Sign-in failed: %s", e)
-                if not dry_run:
+                if not dry_run:  # (whoever ran it is reading the log)
                     pause_signin(state, e, _now(), reset)
-                problem(state, "signin", "{}. {}".format(
-                    e, SIGNIN_HELP.get(e.kind, "")))
-                save_state(state)
+                    problem(state, "signin", "{}. {}".format(
+                        e, SIGNIN_HELP.get(e.kind, "")))
+                    save_state(state)
                 return
             except Exception as e:
                 ours = isinstance(e, BookingError)
@@ -2415,7 +2425,8 @@ def main():
     except Exception as e:
         _crash(state, e, "crashed")
     _quiet(lambda: settle(state))
-    _quiet(lambda: email_problems(state, "Auto-booking"))
+    if not args.dry_run:
+        _quiet(lambda: email_problems(state, "Auto-booking"))
     silent = _quiet(lambda: mail_is_dead(state), False)
     _quiet(lambda: save_state(state))
     if silent:

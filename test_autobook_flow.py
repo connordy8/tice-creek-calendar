@@ -6,7 +6,7 @@ booking flow: every request is answered here, nothing reaches Mindbody.
 
 Not run in CI (needs a browser). Run it after touching Booker. The mock
 follows the widget's own code (Dec 2026): Sign Up opens a new tab that
-makes a cart, signs her in on /book/auth/otp (email, then a code or
+makes a cart (/book/cart-launch), signs her in on /book/auth/otp (email, then a code or
 "Enter my password instead", which opens the password window) and goes on
 to the cart. That tab stays signed in, and Sign Up on a schedule opened
 there goes straight to the cart. mode="popup" is the flow before that.
@@ -42,7 +42,7 @@ window.addEventListener('message',function(e){ if(e.data=='key'){
   sessionStorage.setItem('key','1'); proceed(); } });
 function click_book(){
   if(S.mode=='hosted' && sessionStorage.getItem('cartLaunchTab')!='true'){
-    var t=window.open('%(go)s/cart/launch/72039?intent=x','_blank'); t.opener=null; return; }
+    var t=window.open('%(go)s/%(launch)s/72039?intent=x','_blank'); t.opener=null; return; }
   if(!signed()){ window.open('%(signin)s?x=1','_blank','popup'); return; }
   proceed(); }
 function row(time,label){ return '<div class="MuiGrid-container"><h6>'+time+
@@ -106,7 +106,7 @@ DEFAULTS = dict(mode="hosted", label="Sign Up", book="Sign Up", message="",
                 password_first=True, family=False, extra="",
                 confirm="Confirm booking", disabled="", late="",
                 done="complete", launch_dead=False, slow_done=False,
-                stale_rows=0)
+                stale_rows=0, launch="cart-launch")
 
 CLS = {"source": "group_fitness", "start_iso": "2026-10-20T17:30",
        "end_iso": "2026-10-20T18:20", "date": "2026-10-20", "day": "Tuesday",
@@ -144,6 +144,8 @@ SCENARIOS = [
      dict(error=(ab.SignInError, "otp"), **NO)),
     ("new tab: wants profile details", {"profile": True}, {},
      dict(error=(ab.SignInError, "stuck"), **NO)),
+    ("new tab: at an address we don't know", {"launch": "start-booking"},
+     {}, OK),
     ("new tab: never loads", {"launch_dead": True}, {},
      dict(error=(ab.BookingError, "error"), **NO)),
     ("new tab: check on a class she holds",
@@ -203,11 +205,12 @@ def run(scenario):
                 family=json.dumps(s["family"]),
                 e="none" if s["password_first"] else "block",
                 p="block" if s["password_first"] else "none")
-    pages = [(BASE, SCHEDULE), (GO + "/cart/launch/", LAUNCH),
+    pages = [(BASE, SCHEDULE), (GO + "/" + s["launch"], LAUNCH),
              (GO + "/auth/otp/", HOSTED), (SIGNIN, SIGNIN_PAGE),
              (GO + "/api/auth-complete", COMPLETE),
              (CART + "/booking-options", OPTIONS), (CART + "/confirm", CONFIRM),
              (CART + "/complete", "<html><body><h1>You're booked!</h1></body></html>"),
+             # (what the real pages go through on the way)
              (CART + "/lost", "<html><body><p>This time is no longer "
               "available. Choose another time.</p></body></html>"),
              (CART + "/unclear", "<html><body><p>This can no longer be "
@@ -218,7 +221,7 @@ def run(scenario):
 
     def answer(route):
         url = route.request.url
-        if s["launch_dead"] and "/cart/launch/" in url:
+        if s["launch_dead"] and "/cart-launch/" in url:
             return route.abort("connectionreset")
         if s["slow_done"] and url.startswith(CART + "/complete"):
             time.sleep(5)
