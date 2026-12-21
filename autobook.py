@@ -123,6 +123,10 @@ SIGNIN_PAUSE_HOURS = {"otp": 24, "stuck": 6, "locked": 24}
 # A repeat of the same sign-in problem pauses longer each time; after
 # this many in a row it stays paused until Connor resets it
 SIGNIN_MAX_REPEATS = 3
+# How long the cart gets to offer "Confirm booking", and then to say
+# "You're booked!"
+CART_WAIT_SECONDS = 60
+BOOKED_WAIT_SECONDS = 90
 # Two calendar entries this close together are the same class
 SAME_CLASS_MINUTES = 20
 # Runs that start in this Pacific-time window keep watching until the
@@ -146,7 +150,8 @@ ALREADY_RE = re.compile(r"\b(you are|all attendees are) already booked for "
                         r"this class", re.I)
 # Mindbody shows these when she may already hold the class (it can't
 # tell us which), so they count as "maybe booked", never as "full"
-GONE_RE = re.compile(r"can no longer be booked", re.I)
+GONE_RE = re.compile(r"can no longer be booked|"
+                     r"you already have a booking at", re.I)
 ALREADY_WAITLISTED_RE = re.compile(r"already on the waitlist", re.I)
 CART_OPEN_ERROR_RE = re.compile(r"couldn'?t open your cart", re.I)
 # "Call us": Mindbody won't sell her this kind of class online (catalog
@@ -170,7 +175,8 @@ WAITLISTED_RE = re.compile(r"added to the waitlist|on the waitlist", re.I)
 # booked; try again later), "stop" = it wants something the bot won't do
 CART_STOP_PATTERNS = [
     (r"booking failed|cannot be made|couldn'?t complete your booking|"
-     r"something went wrong|error occurred|session has expired",
+     r"something went wrong|error occurred|session has expired|"
+     r"can no longer be changed or booked|sign in with the account you used",
      "Mindbody reported an error", "retry"),
     (r"unable to complete this booking|suspended",
      "Mindbody won't let her book online", "stop"),
@@ -243,6 +249,16 @@ ROW_STATUS.update({"call to book": "call-to-book",
 ROW_STATUS_PREFIXES = ("opens ", "members only")
 ROW_STATUS_END_RE = re.compile(r"(?:^|\s)({})\s*$".format("|".join(
     re.escape(s) for s in sorted(ROW_STATUS, key=len, reverse=True))), re.I)
+# Since Dec 17 2026 Sign Up opens a new tab: Mindbody makes the cart
+# there (/book/cart/launch/...), signs her in on its own page
+# (/book/auth/otp/...: email, then a code it emails her, or "Enter my
+# password instead"), and goes on to the cart in that same tab.
+_GO = r"^https://go\.mindbodyonline\.com/book/(?:[A-Za-z-]{2,5}/)?"
+CART_URL_RE = re.compile(_GO + r"cartv2/")
+HOSTED_URL_RE = re.compile(_GO + r"(?:cart/launch|auth)/")
+PASSWORD_INSTEAD_RE = re.compile(r"enter my password instead", re.I)
+# It can also stop to ask for missing details: only Beth can answer
+PROFILE_RE = re.compile(r"a bit more about you|complete profile", re.I)
 EMAIL_INPUT = ("#username, input[type=email], input[autocomplete=username], "
                "input[name=email]")
 
@@ -521,6 +537,11 @@ def is_class_event(ev, rules, day_classes):
 
 
 def spots_left(cls):
+    """Spots left for online sign-up. Mindbody's own count when it gives
+    one: capacity - registered is often wrong both ways (the gym keeps
+    spots for phone sign-ups and registers past capacity)."""
+    if cls.get("online_left") is not None:
+        return cls["online_left"]
     return cls["capacity"] - cls["registered"]
 
 
@@ -531,7 +552,9 @@ def bookable_now(cls, rules, now):
         return False
     if cls.get("bookable_online") is False:
         return False  # Mindbody: "Book by phone or in studio"
-    if cls["capacity"] <= 0 or not 1 <= spots_left(cls) <= cls["capacity"]:
+    if cls["capacity"] <= 0 or spots_left(cls) < 1:
+        return False
+    if cls.get("online_left") is None and spots_left(cls) > cls["capacity"]:
         return False
     start = _dt(cls["start_iso"])
     if start.hour < rules["earliest_hour"]:
@@ -624,13 +647,51 @@ def _retry_ok(rec, now):
     return False
 
 
-def plan(classes, rules, now, state, events, only_id=None):
+def still_to_come(day_classes, date, rules, now, state, busy, types_taken):
+    """Higher- or lower-ranked, the classes of hers on `date` that she
+    could still get: {type: latest session that fits}. An early booking
+    (days ahead, because it's nearly full) must leave room for the ones
+    ranked above it: Zumba is booked the day before, so without this a
+    UJAM that fills a week ahead would use up Zumba's place."""
+    out = {}
+    for c in sorted(day_classes, key=lambda c: c["start_iso"]):
+        ctype = class_type(c, rules)
+        if not ctype or ctype in types_taken or c.get("cancelled") or \
+                c.get("bookable_online") is False or phone_only(state, c, now):
+            continue
+        rec = state["bookings"].get(c["mindbody_id"])
+        if rec and rec.get("result") in ("blocked", "phone-only"):
+            continue
+        start, end = _dt(c["start_iso"]), _dt(c["end_iso"])
+        if start.hour < rules["earliest_hour"] or start - now < timedelta(
+                minutes=rules["min_lead_minutes"]):
+            continue
+        opens = c.get("booking_opens")
+        open_yet = not opens or now >= _dt(opens)
+        if c["capacity"] <= 0 or (open_yet and (
+                not c.get("bookable") or spots_left(c) < 1)):
+            continue  # drop-in, or already full online
+        if _overlaps(start, end, busy, rules["buffer_minutes"]):
+            continue
+        out[ctype] = (start, end, c["name"])
+    return out
+
+
+def plan(classes, rules, now, state, events, only_id=None, within=None):
     """Classes to book now, in booking order: [(class, type, reason)].
 
     events: Beth's own calendar entries (and forwarded appointments) as
     {"start", "end", "summary", "all_day"} naive Pacific datetimes.
     only_id: rehearsal target; it must pass every rule except "due".
+    within: also count classes this close to full as due (the 8 AM rush
+    gets their carts ready; they're still confirmed only once down to
+    max_spots_left).
     """
+    if within is not None:
+        rules = dict(rules, max_spots_left=max(within,
+                                               rules["max_spots_left"]))
+    tomorrow = (now.date() + timedelta(
+        days=rules["book_days_ahead"])).isoformat()
     priority = {r["name"]: i for i, r in enumerate(rules["classes"])}
     due, by_date = {}, {}
     for c in classes:
@@ -675,11 +736,27 @@ def plan(classes, rules, now, state, events, only_id=None):
             if count >= rules["max_per_day"]:
                 log.info("  %s: %s is due but the day is full", date, ctype)
                 continue
+            ahead = []
+            if date > tomorrow and not only_id:
+                ahead = [(t, v) for t, v in still_to_come(
+                    by_date.get(date, []), date, rules, now, state, busy,
+                    types_taken).items() if priority[t] < priority[ctype]]
+                if count + len(ahead) >= rules["max_per_day"]:
+                    log.info("  %s: %s is due, but the day's places are kept "
+                             "for %s, ranked higher", date, ctype,
+                             " and ".join(sorted(t for t, _ in ahead)))
+                    continue
             for _, c, reason in options:  # latest session first
                 start, end = _dt(c["start_iso"]), _dt(c["end_iso"])
                 if _overlaps(start, end, busy, rules["buffer_minutes"]):
                     log.info("  %s %s %s: clashes with something on her "
                              "calendar", date, c["time"], c["name"])
+                    continue
+                if _overlaps(start, end, [v for _, v in ahead],
+                             rules["buffer_minutes"]):
+                    log.info("  %s %s %s: would clash with a class ranked "
+                             "higher that she can still get", date,
+                             c["time"], c["name"])
                     continue
                 targets.append((c, ctype, reason))
                 busy.append((start, end, c["name"]))
@@ -723,7 +800,7 @@ def verify_targets(classes, state, rules, now):
 def fresh_class(cls):
     """This class as Tice Creek's schedule shows it right now (None if
     it's gone). Raises if the schedule can't be read."""
-    classes, _ = tice_schedule.fetch_schedule(cls["source"])
+    classes = tice_schedule.fetch_day(cls["source"], cls["date"])
     return next((c for c in classes
                  if c["mindbody_id"] == cls["mindbody_id"]), None)
 
@@ -922,11 +999,13 @@ class Booker:
     """One browser session; books classes one at a time.
 
     Mindbody's flow (from its widget code): Sign Up on a schedule row
-    either shows a message on the schedule ("already booked", "can no
-    longer be booked", "please call to schedule") or opens a cart page.
-    Signed out, it first opens a sign-in popup and, once signed in,
-    carries on by itself. Only the cart's "Confirm booking" button books
-    anything.
+    opens a new tab that signs her in and shows the cart (see
+    HOSTED_URL_RE); self.page then moves to that tab, which stays signed
+    in, and Sign Up on a schedule opened there goes straight to the cart
+    or shows a message ("already booked", "can no longer be booked",
+    "please call to schedule"). Until Dec 2026 a sign-in popup came
+    first and the cart opened on the schedule's own page; both ways
+    work. Only the cart's "Confirm booking" button books anything.
     """
 
     def __init__(self, dry_run=False, min_lead_minutes=0):
@@ -1004,6 +1083,8 @@ class Booker:
 
     def open_class_row(self, cls):
         """Load the schedule, select the class's day, return its row."""
+        if _quiet(self.page.is_closed, True):
+            self.page, self.signed_in = self.ctx.new_page(), False
         page = self.page
         page.goto(self.widget_url(cls["source"]),
                   wait_until="domcontentloaded")
@@ -1135,8 +1216,9 @@ class Booker:
                                        _mask(label)[:40], self._book_label),
                                    spots_left(fresh)))
 
-    def _in_cart(self):
-        return "/cart" in _quiet(lambda: self.page.url, "")
+    def _at(self, url_re, page=None):
+        return bool(url_re.search(_quiet(
+            lambda: (page or self.page).url, "").split("?")[0]))
 
     def _body(self, page=None):
         return _quiet(lambda: (page or self.page).locator("body").inner_text(
@@ -1171,6 +1253,58 @@ class Booker:
                 pass
         return _quiet(popup.is_closed, True)
 
+    def _hosted_sign_in(self, tab):
+        """Sign in on Mindbody's own page (HOSTED_URL_RE): her email,
+        then "Enter my password instead", which opens the password
+        window. (Mindbody emails her a code as soon as the email goes
+        in; nobody needs it.) Returns once the tab moves on."""
+        email = os.environ.get("MINDBODY_EMAIL", "")
+        if not email or not os.environ.get("MINDBODY_PASSWORD"):
+            raise SignInError("MINDBODY_EMAIL / MINDBODY_PASSWORD not set",
+                              "rejected")
+        email_box = tab.locator(EMAIL_INPUT).first
+        instead = tab.get_by_role("button", name=PASSWORD_INSTEAD_RE).first
+        sent = asked = done = False
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            if _quiet(tab.is_closed, True):
+                raise SignInError("Mindbody's sign-in tab closed", "stuck")
+            if not self._at(HOSTED_URL_RE, tab):
+                self.signed_in = True  # on to the cart
+                return
+            if self._popups and not done:
+                self._sign_in(self._popups.pop(0))
+                done, deadline = True, time.monotonic() + 40
+                continue
+            text = self._body(tab)
+            if PROFILE_RE.search(text):
+                self.note_screen(tab, "profile-details")
+                raise SignInError("Mindbody wants Beth to fill in profile "
+                                  "details before it signs her in", "stuck")
+            if not done and LOCKED_RE.search(text):
+                self.note_screen(tab, "sign-in-locked")
+                raise SignInError("Mindbody says too many attempts / locked",
+                                  "locked")
+            if not asked and _quiet(instead.is_visible, False) and \
+                    _quiet(instead.is_enabled, False):
+                instead.click(timeout=5000)
+                asked, deadline = True, time.monotonic() + 20
+            elif not sent and _quiet(email_box.is_visible, False):
+                email_box.fill(email, timeout=5000)
+                tab.locator("button[type=submit]:visible").first.click(
+                    timeout=5000)
+                sent, deadline = True, time.monotonic() + 30
+            tab.wait_for_timeout(250)
+        self.note_screen(tab, "hosted-sign-in-stuck")
+        if done:
+            raise SignInError("Signed in, but Mindbody didn't go on to the "
+                              "booking", "stuck")
+        if OTP_RE.search(self._body(tab)):
+            raise SignInError("Mindbody only took a code it emailed to Beth",
+                              "otp")
+        raise SignInError("Mindbody's sign-in page didn't behave as "
+                          "expected", "stuck")
+
     def _sign_in_steps(self, popup):
         email = os.environ.get("MINDBODY_EMAIL", "")
         password = os.environ.get("MINDBODY_PASSWORD", "")
@@ -1179,19 +1313,22 @@ class Booker:
                               "rejected")
         _quiet(lambda: popup.wait_for_load_state("domcontentloaded"))
         email_box = popup.locator(EMAIL_INPUT).first
-        # Either a sign-in form appears, or the popup finishes by itself
-        for _ in range(30):
+        pw = popup.locator("input[type=password]")
+        # A sign-in form appears (on the password step already, if the
+        # email came with it), or the popup finishes by itself
+        for _ in range(120):
             if _quiet(popup.is_closed, True):
                 self.signed_in = True
                 return
-            if _quiet(email_box.is_visible, False):
+            if _quiet(pw.first.is_visible, False) or \
+                    _quiet(email_box.is_visible, False):
                 break
             if _quiet(lambda: popup.url, "").startswith(
                     "https://go.mindbodyonline.com/book/api/"):
                 if self._closed_by_itself(popup, 15):
                     self.signed_in = True
                     return
-            popup.wait_for_timeout(1000)
+            popup.wait_for_timeout(250)
         host = re.sub(r"^https://([^/]+).*", r"\1", _quiet(lambda: popup.url,
                                                            ""))
         if host not in ("signin.mindbodyonline.com", "go.mindbodyonline.com"):
@@ -1203,38 +1340,9 @@ class Booker:
         submit = lambda: popup.locator(
             "button[type=submit]:visible, "
             "button.MuiLoadingButton-root:visible").first
-        try:
-            email_box.fill(email, timeout=10000)
-        except Exception:
-            self.note_screen(popup, "no-email-field")
-            raise SignInError("Mindbody's sign-in page has no email field",
-                              "stuck")
-        submit().click()
-
-        pw = popup.locator("input[type=password]")
-        try:
-            pw.first.wait_for(timeout=30000)
-        except Exception:
-            if _quiet(popup.is_closed, True):
-                self.signed_in = True  # remembered sign-in
-                return
-            text = self._body(popup)
-            # Code-first sign-in: take the password route if offered
-            alt = popup.get_by_text(re.compile(r"enter my password instead",
-                                               re.I))
-            if _quiet(alt.count, 0):
-                alt.first.click()
-                _quiet(lambda: pw.first.wait_for(timeout=15000))
-            if not _quiet(pw.count, 0):
-                self.note_screen(popup, "no-password-field")
-                if LOCKED_RE.search(text):
-                    raise SignInError("Mindbody says too many attempts / "
-                                      "locked", "locked")
-                if OTP_RE.search(text):
-                    raise SignInError("Mindbody asked for a code it emailed "
-                                      "to Beth", "otp")
-                raise SignInError("Mindbody didn't ask for a password after "
-                                  "the email", "stuck")
+        if not _quiet(pw.first.is_visible, False):
+            if self._email_step(popup, email_box, email, submit, pw):
+                return  # remembered sign-in
         try:
             pw.first.fill(password, timeout=10000)
         except Exception:
@@ -1279,6 +1387,42 @@ class Booker:
         self.note_screen(popup, "sign-in-stuck")
         raise SignInError("Sign-in didn't finish within 45s", "stuck")
 
+    def _email_step(self, popup, email_box, email, submit, pw):
+        """Type the email and get to the password box. True if Mindbody
+        remembered her and needs no password."""
+        try:
+            email_box.fill(email, timeout=10000)
+        except Exception:
+            self.note_screen(popup, "no-email-field")
+            raise SignInError("Mindbody's sign-in page has no email field",
+                              "stuck")
+        submit().click()
+
+        try:
+            pw.first.wait_for(timeout=30000)
+        except Exception:
+            if _quiet(popup.is_closed, True):
+                self.signed_in = True
+                return True
+            text = self._body(popup)
+            # Code-first sign-in: take the password route if offered
+            alt = popup.get_by_text(re.compile(r"enter my password instead",
+                                               re.I))
+            if _quiet(alt.count, 0):
+                alt.first.click()
+                _quiet(lambda: pw.first.wait_for(timeout=15000))
+            if not _quiet(pw.count, 0):
+                self.note_screen(popup, "no-password-field")
+                if LOCKED_RE.search(text):
+                    raise SignInError("Mindbody says too many attempts / "
+                                      "locked", "locked")
+                if OTP_RE.search(text):
+                    raise SignInError("Mindbody asked for a code it emailed "
+                                      "to Beth", "otp")
+                raise SignInError("Mindbody didn't ask for a password after "
+                                  "the email", "stuck")
+        return False
+
     # --- booking ---------------------------------------------------------
 
     def _click_sign_up(self, row, wait_s=20):
@@ -1306,6 +1450,12 @@ class Booker:
         while time.monotonic() < deadline:
             if self._popups:
                 popup = self._popups.pop(0)
+                if self._carries_booking(popup):
+                    old, self.page = self.page, popup
+                    _quiet(old.close)
+                    calls = 0  # a new page: none of the schedule's text
+                    deadline = time.monotonic() + 30
+                    continue
                 sign_ins += 1
                 if sign_ins > 2:
                     _quiet(popup.close)
@@ -1315,8 +1465,24 @@ class Booker:
                 # The widget carries on to the cart by itself
                 deadline = time.monotonic() + 25
                 continue
-            if self._in_cart():
+            if self._at(CART_URL_RE):
                 return "cart"
+            if self._at(HOSTED_URL_RE) and _quiet(self.page.locator(
+                    EMAIL_INPUT).first.is_visible, False):
+                sign_ins += 1
+                if sign_ins > 2:
+                    raise BookingError("Mindbody kept asking to sign in")
+                try:
+                    self._hosted_sign_in(self.page)
+                except SignInError:
+                    raise
+                except Exception as e:
+                    raise SignInError("Mindbody's sign-in page didn't behave "
+                                      "as expected ({})".format(
+                                          type(e).__name__), "stuck")
+                log.info("    Signed in")
+                deadline = time.monotonic() + 25
+                continue
             body = self._body()
             if ALREADY_RE.search(body):
                 return "already"
@@ -1328,6 +1494,19 @@ class Booker:
                 raise BookingError("Mindbody couldn't open the cart")
             self.page.wait_for_timeout(300)
         return "nothing"
+
+    def _carries_booking(self, popup):
+        """Is this new page the tab the booking goes on in (rather than
+        a sign-in window)? Waits for it to get somewhere."""
+        for _ in range(60):
+            if _quiet(popup.is_closed, True):
+                return False
+            if self._at(HOSTED_URL_RE, popup) or self._at(CART_URL_RE, popup):
+                return True
+            if "signin.mindbodyonline.com" in _quiet(lambda: popup.url, ""):
+                return False
+            _quiet(lambda: popup.wait_for_timeout(250))
+        return False
 
     def book(self, cls, check_only=False):
         """Book one class, or with check_only just find out whether she
@@ -1398,17 +1577,20 @@ class Booker:
         """On the cart: press "Confirm booking" if (and only if) it's a
         free booking, then wait for "You're booked!"."""
         page = self.page
-        last = None
+        last, steady = None, 0
         confirms = 0
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + CART_WAIT_SECONDS
         while time.monotonic() < deadline:
-            page.wait_for_timeout(1500)
+            page.wait_for_timeout(1000)
             action, detail, text, buttons = self._read_cart()
-            if (action, detail) != last:
+            steady = steady + 1 if (action, detail) == last else 1
+            if steady == 1:
                 self.note_screen(page, "cart-{}".format(action))
                 last = (action, detail)
             if action == "booked":
                 return "booked"
+            if steady < 2:
+                continue  # the cart passes through other steps on the way
             if action in ("already", "maybe"):
                 return action
             if action == "phone":
@@ -1422,10 +1604,10 @@ class Booker:
                 continue
             # Press only on a steady, enabled button: the same "confirm"
             # verdict twice in a row, re-checked right before the click
-            confirms += 1
+            confirms += 1  # (steady already means twice in a row)
             btn = page.get_by_role("button", name=re.compile(
                 r"^\s*{}\s*$".format(re.escape(detail)), re.I)).first
-            if confirms < 2 or not _quiet(btn.is_enabled, False):
+            if not _quiet(btn.is_enabled, False):
                 continue
             if self.dry_run:
                 log.info("    DRY RUN: would press '%s'; stopping", detail)
@@ -1442,7 +1624,7 @@ class Booker:
                 self.confirm_pressed = False  # the click never landed
                 confirms = 0
                 continue
-            deadline = time.monotonic() + 90  # time for "You're booked!"
+            deadline = time.monotonic() + BOOKED_WAIT_SECONDS
         self.note_screen(page, "cart-timeout")
         raise BookingError("No 'You're booked!' after pressing Confirm "
                            "booking" if self.confirm_pressed else
@@ -1517,9 +1699,11 @@ SIGNIN_HELP = {
 # =========================================================================
 
 def _describe(cls):
-    return "{} {} {} {} w/ {} ({}/{} registered)".format(
+    left = cls.get("online_left")
+    return "{} {} {} {} w/ {} ({}/{} registered{})".format(
         cls["day"][:3], cls["date"], cls["time"], cls["name"],
-        cls.get("instructor") or "?", cls["registered"], cls["capacity"])
+        cls.get("instructor") or "?", cls["registered"], cls["capacity"],
+        "" if left is None else ", {} online left".format(left))
 
 
 def _record(state, cls, ctype, result, error=""):
@@ -1630,6 +1814,13 @@ def find_targets(state, rules, now, only_id=None):
                     .format(label, errors[label][:200]), now)
         else:
             resolved(state, "schedule:" + label, now)
+        # Without its last day, classes that fill at 8 AM go unseen
+        if label in tice_schedule.gaps:
+            problem(state, "days:" + label, "Couldn't read the last day of "
+                    "the {} schedule (the one whose sign-ups open next): {}"
+                    .format(label, tice_schedule.gaps[label][:160]), now)
+        elif label not in errors:
+            resolved(state, "days:" + label, now)
     mine = [c for c in classes if class_type(c, rules)]
     log.info("Beth's auto-book classes on the schedule:")
     for c in sorted(mine, key=lambda c: c["start_iso"]):

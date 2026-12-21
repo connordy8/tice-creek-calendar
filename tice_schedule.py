@@ -22,7 +22,7 @@ import logging
 import re
 import time
 import urllib.request
-from datetime import datetime
+from datetime import date, datetime, time as dtime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 log = logging.getLogger("tice_schedule")
@@ -52,6 +52,14 @@ WIDGET_URL = (
 # A healthy week at Tice Creek has 100+ group fitness sessions. Far
 # fewer means the payload shape changed, not that the gym is empty.
 MIN_EXPECTED_SESSIONS = {"group_fitness": 30, "aquatics": 3}
+
+
+# Sign-ups open this many days ahead (8 AM), so that day must be read
+# too. The fitness widget's page stops a day short of it (today + 6), so
+# until Dec 2026 classes that fill at 8 AM were first seen when full.
+SIGNUP_DAYS_AHEAD = 7
+# label -> why its last day couldn't be read (the rest still can)
+gaps = {}
 
 
 class ScheduleError(RuntimeError):
@@ -104,13 +112,101 @@ def resolve_widget_id(label):
     return FALLBACK_WIDGET_IDS[label]
 
 
-def parse_widget_html(page):
-    """Extract the raw class list from a branded-web widget page."""
+def _payload(page):
+    """The page's Next.js flight payload, as one string."""
     chunks = re.findall(
         r'self\.__next_f\.push\(\[1,"(.*?)"\]\)</script>', page, re.S)
     if not chunks:
         raise ScheduleError("No Next.js flight payload in widget page")
-    payload = "".join(json.loads('"{}"'.format(c)) for c in chunks)
+    return "".join(json.loads('"{}"'.format(c)) for c in chunks)
+
+
+def flight_rows(body):
+    """Split a flight payload (bytes) into {row id: text}. Rows are
+    "id:value\\n", except text rows "id:T<hex byte length>,<text>", which
+    end by length and may contain anything."""
+    rows, i = {}, 0
+    while i < len(body):
+        colon = body.find(b":", i)
+        if colon < 0:
+            break
+        rid, i = body[i:colon].decode("ascii", "replace").strip(), colon + 1
+        if body[i:i + 1] == b"T":
+            comma = body.find(b",", i)
+            end = comma + 1 + int(body[i + 1:comma], 16)
+            rows[rid], i = body[comma + 1:end], end
+        else:
+            end = body.find(b"\n", i)
+            end = len(body) if end < 0 else end
+            rows[rid], i = body[i:end], end + 1
+    return {k: v.decode("utf-8", "replace") for k, v in rows.items()}
+
+
+def class_reader(page):
+    """How to ask the widget for other days: (action id, its token), the
+    server call its own date strip makes. Both change whenever Mindbody
+    deploys, so they're read from the page each run."""
+    rows = flight_rows(_payload(page).encode("utf-8"))
+    ref = next((m.group(1) for v in rows.values() for m in
+                [re.search(r'"fetchClasses":"\$h([0-9a-f]+)"', v)] if m), None)
+    if not ref or ref not in rows:
+        raise ScheduleError("the widget page has no fetchClasses call")
+    action = json.loads(rows[ref])
+    token = action.get("bound")
+    for _ in range(5):  # "$@25" -> ["$@68"] -> "<token>"
+        if isinstance(token, list):
+            token = token[0]
+        m = isinstance(token, str) and re.fullmatch(r"\$@?([0-9a-f]+)", token)
+        if not m:
+            break
+        token = json.loads(rows[m.group(1)])
+    if not isinstance(token, str) or len(token) < 40:
+        raise ScheduleError("the widget's fetchClasses token wasn't found")
+    return action["id"], token
+
+
+def read_days(url, reader, first, last, timeout=20):
+    """Raw classes from `first` to `last` (Pacific dates, inclusive), as
+    of right now."""
+    action, token = reader
+    utc = lambda d, t: datetime.combine(d, t, PACIFIC).astimezone(
+        timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    parts = {"1": json.dumps(token),
+             "0": json.dumps(["$@1", {"fromDate": utc(first, dtime()),
+                                      "toDate": utc(last, dtime(23, 59, 59))}])}
+    edge = "----autobook"
+    body = "".join(
+        '--{}\r\nContent-Disposition: form-data; name="{}"\r\n\r\n{}\r\n'
+        .format(edge, k, v) for k, v in parts.items()) + "--{}--\r\n".format(edge)
+    req = urllib.request.Request(url, data=body.encode(), headers={
+        "User-Agent": UA, "Accept": "text/x-component",
+        "Next-Action": action, "Origin": "https://go.mindbodyonline.com",
+        "Content-Type": "multipart/form-data; boundary=" + edge})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        rows = flight_rows(resp.read())
+    head = json.loads(rows.get("0", "null"))
+    ref = head[0] if isinstance(head, list) and head else ""
+    raw = json.loads(rows.get(str(ref).lstrip("$@"), "null"))
+    if not isinstance(raw, list):
+        raise ScheduleError("fetchClasses answered in an unexpected shape")
+
+    def _resolve(v, depth=0):
+        m = isinstance(v, str) and re.fullmatch(r"\$([0-9a-f]+)", v)
+        if m and m.group(1) in rows and depth < 10:
+            text = rows[m.group(1)]
+            return _resolve(json.loads(text), depth + 1) \
+                if text[:1] in "[{" else text
+        if isinstance(v, list):
+            return [_resolve(x, depth + 1) for x in v]
+        if isinstance(v, dict):
+            return {k: _resolve(x, depth + 1) for k, x in v.items()}
+        return v
+    return [_resolve(c) for c in raw]
+
+
+def parse_widget_html(page):
+    """Extract the raw class list from a branded-web widget page."""
+    payload = _payload(page)
     key = '"initialClasses":'
     i = payload.find(key)
     if i < 0:
@@ -208,6 +304,12 @@ def normalize(raw, label):
                                 (end - start).total_seconds() // 60),
         "capacity": int(raw.get("capacity") or 0),
         "registered": int(raw.get("numberRegistered") or 0),
+        # Spots left for online sign-up. Not capacity - registered: the
+        # gym keeps some for phone sign-ups and registers past capacity
+        # (Dec 2026: 36 of 28 registered, 1 online spot left). None if
+        # Mindbody doesn't say.
+        "online_left": (None if raw.get("availableOnlineBookings") is None
+                        else int(raw["availableOnlineBookings"])),
         "cancelled": bool(raw.get("cancelled")),
         "waitlistable": bool(raw.get("waitlistable")),
         "bookable": bool(raw.get("bookable")),
@@ -234,23 +336,67 @@ def fetch_schedule(label):
     """
     widget_id = resolve_widget_id(label)
     log.info("  %s: widget %s", label, widget_id)
-    raw = parse_widget_html(_get(WIDGET_URL.format(widget_id)))
-    classes = []
-    for r in raw:
-        try:
-            classes.append(normalize(r, label))
-        except Exception as e:
-            log.warning("  Skipping unparseable class %s: %s",
-                        r.get("name", "?"), e)
+    url = WIDGET_URL.format(widget_id)
+    page = _get(url)
+
+    def _normalized(raw):
+        out = []
+        for r in raw:
+            try:
+                out.append(normalize(r, label))
+            except Exception as e:
+                log.warning("  Skipping unparseable class %s: %s",
+                            r.get("name", "?"), e)
+        return out
+
+    classes = _normalized(parse_widget_html(page))
     if len(classes) < MIN_EXPECTED_SESSIONS[label]:
         raise ScheduleError(
             "{}: only {} sessions parsed (expected {}+); widget format "
             "may have changed".format(
                 label, len(classes), MIN_EXPECTED_SESSIONS[label]))
     dates = sorted(c["date"] for c in classes)
+    # The page may stop short of the day whose sign-ups open next
+    gaps.pop(label, None)
+    today = datetime.now(PACIFIC).date()
+    end = today + timedelta(days=SIGNUP_DAYS_AHEAD)
+    seen = max(date.fromisoformat(dates[-1]), today - timedelta(days=1))
+    if seen < end:
+        try:
+            have = {c["mindbody_id"] for c in classes}
+            more = _normalized(read_days(url, class_reader(page),
+                                         seen + timedelta(days=1), end))
+            classes += [c for c in more if c["mindbody_id"] not in have
+                        and seen.isoformat() < c["date"] <= end.isoformat()]
+            dates = sorted([c["date"] for c in classes] + [end.isoformat()])
+        except Exception as e:
+            gaps[label] = "{}: {}".format(type(e).__name__, str(e)[:120])
+            log.warning("  %s: couldn't read %s to %s (%s)", label,
+                        seen + timedelta(days=1), end, gaps[label])
     log.info("  %s: %d sessions, %s to %s", label, len(classes),
              dates[0], dates[-1])
     return classes, (dates[0], dates[-1])
+
+
+_readers = {}  # label -> (url, class_reader), for the life of the process
+
+
+def fetch_day(label, day):
+    """One day's classes as they are right now, in one small request (the
+    8 AM rush asks every few seconds). day: "YYYY-MM-DD"."""
+    d = date.fromisoformat(day)
+    for fresh in (False, True):
+        if fresh or label not in _readers:
+            url = WIDGET_URL.format(resolve_widget_id(label))
+            _readers[label] = (url, class_reader(_get(url)))
+        url, reader = _readers[label]
+        try:
+            raw = read_days(url, reader, d, d, timeout=10)
+            break
+        except Exception:
+            if fresh:
+                raise  # not just a stale token (Mindbody redeployed)
+    return [c for c in (normalize(r, label) for r in raw) if c["date"] == day]
 
 
 def fetch_all():

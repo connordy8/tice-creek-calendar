@@ -249,6 +249,71 @@ def test_full_waitlist_and_overbooked_classes_skipped():
     assert not plan([cls(cap=17, reg=24, bookable=True)])  # bogus count
 
 
+def test_online_spots_come_from_mindbody():
+    # Real numbers, Dec 21 2026: 36 of 28 registered, 1 online spot left
+    bob = dict(cls("Aqua:  Aquacise", date=LATER, instructor="BOB HUFF",
+                   cap=28, reg=36, cid="bob"), online_left=1)
+    assert ids(plan([bob])) == ["bob"]
+    assert plan([bob])[0][2] == "1 left"
+    # 22 of 25 registered but 5 online spots left: not nearly full
+    z = dict(cls(date=LATER, cap=25, reg=22), online_left=5)
+    assert not plan([z])
+    # Spots only by phone: nothing to book online
+    assert not plan([dict(cls(cap=25, reg=10), online_left=0)])
+    # Mindbody doesn't say: fall back on capacity - registered
+    assert ab.spots_left(dict(cls(cap=25, reg=22), online_left=None)) == 3
+
+
+def _sunday(**kw):
+    """Classes a week out: Zumba is easy to get the day before."""
+    d = "2026-10-25"
+    return [dict(cls("Zumba", date=d, time="17:30", reg=5, cid="z"), **kw),
+            cls("UJAM and Stretch", date=d, time="15:30", cap=25, reg=24,
+                cid="u"),
+            cls("Mat Yoga", date=d, time="14:00", cap=17, reg=16, cid="m")]
+
+
+def test_early_bookings_leave_room_for_higher_ranked_classes():
+    z, u, m = _sunday()
+    # Two a day: UJAM may go early (Zumba still fits); Mat Yoga may not
+    assert ids(plan([z, u, m])) == ["u"]
+    assert ids(plan([z, m])) == ["m"]
+    taken = state(u=booked(u))
+    assert ids(plan([z, u, m], taken)) == []      # the last place is Zumba's
+    # Zumba can't be had online any more: its place is free
+    for gone in (dict(bookable=False, registered=25), dict(cancelled=True),
+                 dict(start_iso="2026-10-25T10:00")):
+        z2 = _sunday(**gone)[0]
+        assert ids(plan([z2, u, m], taken)) == ["m"], gone
+    # ...nor when it clashes with her own plans
+    ev = [event("2026-10-25", "17:00", "19:00", "Dinner")]
+    assert ids(plan([z, u, m], taken, ev)) == ["m"]
+    # A lower-ranked class that would clash with it waits
+    clash = cls("UJAM and Stretch", date="2026-10-25", time="17:00", cap=25,
+                reg=24, cid="c")
+    assert ids(plan([z, clash])) == []
+    # The day before, everything's due at once: ranking decides as before
+    eve = datetime(2026, 10, 24, 9, 0)
+    assert ids(plan([z, u, m], now=eve)) == ["z", "u"]
+
+
+def test_next_weeks_classes_are_parsed():
+    import tice_schedule as ts
+    text = "<div>a\n9:[\"not a row\"]</div>\u2019"
+    n = len(text.encode())
+    body = ('0:["$@1",["build",null]]\n2:T{:x},{}1:[{{"id":"c1","name":'
+            '"UJAM","description":"$2","staff":"$3"}}]\n'
+            '3:[{{"displayLabel":"Tracy"}}]\n').format(n, text).encode()
+    rows = ts.flight_rows(body)
+    assert rows["2"] == text and sorted(rows) == ["0", "1", "2", "3"]
+    token = "x" * 60
+    page = json.dumps('5:["$","x",null,{"fetchClasses":"$h24"}]\n'
+                      '24:{"id":"act","bound":"$@25"}\n25:["$@68"]\n'
+                      '68:"' + token + '"\n')[1:-1]
+    assert ts.class_reader('<script>self.__next_f.push([1,"' + page +
+                           '"])</script>') == ("act", token)
+
+
 def test_too_soon_not_booked():
     now = datetime(2026, 10, 20, 11, 30)
     assert not plan([cls(date=TOMORROW, time="13:00")], now=now)  # 90 min

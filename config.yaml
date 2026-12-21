@@ -78,7 +78,7 @@ autobook:
                              # at most 1 of each class (the latest)
   buffer_minutes: 15         # gap needed between classes/appointments
   min_lead_minutes: 120      # never book a class starting sooner
-  signin_reset: 0            # after a sign-in pause (wrong password etc.),
+  signin_reset: 1            # after a sign-in pause (wrong password etc.),
                              # change to any new number to try again
 
 # Custom display names (matched by class name + instructor)

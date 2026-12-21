@@ -207,7 +207,10 @@ def class_status(cls, now, rules=None):
     not bookable online) says so, and never promises an auto-book.
     """
     cap = cls.get("capacity", 0)
-    left = cap - cls.get("registered", 0)
+    # Online spots, as Mindbody counts them (see autobook.spots_left)
+    left = cls.get("online_left")
+    if left is None:
+        left = cap - cls.get("registered", 0)
     opens = cls.get("booking_opens")
     opens_dt = datetime.fromisoformat(opens) if opens else None
     phone = cls.get("phone_only") or cls.get("bookable_online") is False
