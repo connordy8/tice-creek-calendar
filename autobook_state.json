@@ -120,15 +120,11 @@
       "emailed": "2026-12-21T15:15:24",
       "first": "2026-12-21T15:15:24",
       "last": "2026-12-21T15:15:24",
-      "message": "Mindbody asked for a code it emailed to Beth. Mindbody asked for a code it emailed to Beth, so sign-in is paused a day (longer if it repeats, then until reset). To try again sooner without changing the password, change autobook.signin_reset in config.yaml to any new number."
+      "message": "Mindbody asked for a code it emailed to Beth. Mindbody asked for a code it emailed to Beth, so sign-in is paused a day (longer if it repeats, then until reset). To try again sooner without changing the password, change autobook.signin_reset in config.yaml to any new number.",
+      "resolved": "2026-12-21T15:20:56"
     }
   },
   "signin_pause": {
-    "count": 3,
-    "fingerprint": "a2fb31a0fa1a030b",
-    "kind": "otp",
-    "reason": "Mindbody asked for a code it emailed to Beth",
-    "since": "2026-12-21T08:04:19.121046",
-    "until": ""
+    "since": "2026-12-21T15:20:56.249469"
   }
 }
