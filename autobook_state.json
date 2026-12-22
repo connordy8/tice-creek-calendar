@@ -78,6 +78,17 @@
       "time": "5:30 PM",
       "type": "zumba"
     },
+    "cinst_11YcvdHLTnFb5uyDa": {
+      "at": "2026-12-22T02:01:22.977064",
+      "attempts": 1,
+      "date": "2026-12-23",
+      "end": "2026-12-23T18:20",
+      "name": "Zumba",
+      "result": "booked",
+      "start": "2026-12-23T17:30",
+      "time": "5:30 PM",
+      "type": "zumba"
+    },
     "cinst_11YcvdHLTnFb5uyn8": {
       "at": "2026-12-03T04:33:29.998819",
       "attempts": 1,
@@ -101,7 +112,7 @@
       "type": "zumba"
     }
   },
-  "last_run": "2026-12-21",
+  "last_run": "2026-12-22",
   "last_watch": "2026-12-21",
   "mail": {
     "tried": "2026-12-21T15:15:24"
@@ -125,6 +136,6 @@
     }
   },
   "signin_pause": {
-    "since": "2026-12-21T15:20:56.249469"
+    "since": "2026-12-22T02:01:22.978632"
   }
 }
