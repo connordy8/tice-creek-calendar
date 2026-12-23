@@ -22,6 +22,17 @@
       "time": "11:30 AM",
       "type": "aquacise"
     },
+    "cinst_11YcvdHLTnFb5iii8": {
+      "at": "2026-12-23T15:51:30.944830",
+      "attempts": 1,
+      "date": "2026-12-30",
+      "end": "2026-12-30T12:20",
+      "name": "Aqua: Aquacise",
+      "result": "booked",
+      "start": "2026-12-30T11:30",
+      "time": "11:30 AM",
+      "type": "aquacise"
+    },
     "cinst_11YcvdHLTnFb5rwAW": {
       "at": "2026-12-07T08:03:06.212544",
       "attempts": 1,
@@ -136,6 +147,6 @@
     }
   },
   "signin_pause": {
-    "since": "2026-12-23T08:14:20.659846"
+    "since": "2026-12-23T15:51:30.945507"
   }
 }
