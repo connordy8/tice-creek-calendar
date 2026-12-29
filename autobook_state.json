@@ -110,6 +110,21 @@
       "start": "2026-12-11T13:00",
       "time": "1:00 PM",
       "type": "zumba"
+    },
+    "cinst_11YcvdHLTnFb5w6br": {
+      "at": "2026-12-29T08:00:58.891718",
+      "attempts": 0,
+      "date": "2027-01-05",
+      "end": "2027-01-05T14:50",
+      "name": "Posture, Balance, Core and Strength",
+      "peak": {
+        "day": "2026-12-29",
+        "tries": 1
+      },
+      "result": "phone-only",
+      "start": "2027-01-05T14:00",
+      "time": "2:00 PM",
+      "type": "posture"
     }
   },
   "last_run": "2026-12-28",
@@ -123,6 +138,12 @@
       "name": "Aqua: Aquacise",
       "since": "2026-12-09T08:03:52",
       "status": "online"
+    },
+    "csvc_11YcvdHLTnFb3u78N": {
+      "checked": "2026-12-29T08:00:58",
+      "name": "Posture, Balance, Core and Strength",
+      "since": "2026-12-29T08:00:58",
+      "status": "phone-only"
     }
   },
   "problems": {
@@ -136,6 +157,6 @@
     }
   },
   "signin_pause": {
-    "since": "2026-12-29T05:12:33.796024"
+    "since": "2026-12-29T08:00:58.892944"
   }
 }
