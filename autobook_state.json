@@ -111,6 +111,21 @@
       "time": "1:00 PM",
       "type": "zumba"
     },
+    "cinst_11YcvdHLTnFb5w2Gb": {
+      "at": "2026-12-30T08:03:40.090051",
+      "attempts": 0,
+      "date": "2027-01-06",
+      "end": "2027-01-06T12:20",
+      "name": "Aqua: Aquacise",
+      "peak": {
+        "day": "2026-12-30",
+        "tries": 1
+      },
+      "result": "booked",
+      "start": "2027-01-06T11:30",
+      "time": "11:30 AM",
+      "type": "aquacise"
+    },
     "cinst_11YcvdHLTnFb5w6br": {
       "at": "2026-12-29T08:00:58.891718",
       "attempts": 0,
@@ -128,7 +143,7 @@
     }
   },
   "last_run": "2026-12-30",
-  "last_watch": "2026-12-29",
+  "last_watch": "2026-12-30",
   "mail": {
     "tried": "2026-12-21T15:15:24"
   },
@@ -157,6 +172,6 @@
     }
   },
   "signin_pause": {
-    "since": "2026-12-29T08:00:58.892944"
+    "since": "2026-12-30T08:03:40.090652"
   }
 }
