@@ -125,6 +125,17 @@
       "start": "2027-01-06T11:30",
       "time": "11:30 AM",
       "type": "aquacise"
+    },
+    "cinst_11YcvdHLTnFb5w6br": {
+      "at": "2026-12-30T23:58:27.360684",
+      "attempts": 1,
+      "date": "2027-01-05",
+      "end": "2027-01-05T14:50",
+      "name": "Posture, Balance, Core and Strength",
+      "result": "booked",
+      "start": "2027-01-05T14:00",
+      "time": "2:00 PM",
+      "type": "posture"
     }
   },
   "last_run": "2026-12-30",
@@ -151,6 +162,6 @@
     }
   },
   "signin_pause": {
-    "since": "2026-12-30T20:25:49.740730"
+    "since": "2026-12-30T23:58:27.361429"
   }
 }
