@@ -125,6 +125,21 @@
       "start": "2027-01-05T14:00",
       "time": "2:00 PM",
       "type": "posture"
+    },
+    "cinst_11YcvdHLTnFb5w6p4": {
+      "at": "2026-12-31T08:06:37.694852",
+      "attempts": 0,
+      "date": "2027-01-07",
+      "end": "2027-01-07T14:50",
+      "name": "Posture, Balance, Core and Strength",
+      "peak": {
+        "day": "2026-12-31",
+        "tries": 1
+      },
+      "result": "booked",
+      "start": "2027-01-07T14:00",
+      "time": "2:00 PM",
+      "type": "posture"
     }
   },
   "last_run": "2026-12-30",
@@ -151,6 +166,6 @@
     }
   },
   "signin_pause": {
-    "since": "2026-12-30T23:58:27.361429"
+    "since": "2026-12-31T08:06:37.695563"
   }
 }
