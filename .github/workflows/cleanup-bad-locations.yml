@@ -78,9 +78,8 @@ jobs:
                           svc.events().delete(
                               calendarId=cal, eventId=e['id']).execute()
                           deleted += 1
-                          dt = e.get('start', {}).get('dateTime', '')[:16]
-                          print(f"Deleted: {dt} {e.get('summary', '?')} "
-                                f"(location: {e.get('location', '?')})")
+                          # No titles: anyone can read this log
+                          print(f"Deleted: {e['id']}")
                       except Exception as ex:
                           print(f"Failed: {ex}")
                       break

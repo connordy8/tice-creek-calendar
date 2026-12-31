@@ -42,6 +42,13 @@ REMIND_DAYS = 3
 STALE_HOURS = 24
 
 
+def private(text, instead="(hidden)"):
+    """For the log: `text` only when run on your own computer. Anyone can
+    read this repo's logs on GitHub, so what's on her own calendar, or in
+    a forwarded email, stays out of them."""
+    return instead if os.environ.get("GITHUB_ACTIONS") == "true" else text
+
+
 def _now():
     return datetime.now(PACIFIC).replace(tzinfo=None)
 

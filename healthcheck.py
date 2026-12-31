@@ -56,7 +56,8 @@ def check_google_calendar():
             orderBy="startTime",
         ).execute()
     except Exception as e:
-        return False, "Google Calendar API error: {}".format(e)
+        return False, "Google Calendar API error: {}".format(
+            type(e).__name__)  # its text can hold the calendar's id
 
     events = resp.get("items", [])
     if not events:
@@ -87,8 +88,7 @@ def check_google_calendar():
         key = (e.get("summary", ""),
                e.get("start", {}).get("dateTime", ""))
         if key in seen:
-            issues.append(
-                "Duplicate event: {} at {}".format(key[0], key[1]))
+            issues.append("A duplicate event")  # no title: public log
         seen[key] = True
 
     total = len(events)

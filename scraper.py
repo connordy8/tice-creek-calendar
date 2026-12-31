@@ -17,6 +17,7 @@ import os
 import re
 import sys
 import logging
+import traceback
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional, List, Dict
@@ -1433,9 +1434,20 @@ def load_manual_events():
 
 
 def _names_match(target, cls):
-    """Email targets say "zumba club"; Mindbody says "CLUB: Zumba"."""
-    return any(target in (cls.get(k) or "").lower()
-               for k in ("name", "display_name"))
+    """Email targets say "zumba club"; Mindbody says "CLUB: Zumba". For
+    club classes they can say more than the name ("carol's zumba club"),
+    which no other class's name is part of."""
+    names = [(cls.get(k) or "").lower() for k in ("name", "display_name")]
+    return any(target in n for n in names) or bool(
+        cls.get("is_club") and names[1] and names[1] in target)
+
+
+def _warn_unmatched(kind, date, classes):
+    """An organizer's note that changed nothing (it once went unnoticed
+    for two months). Says only the date: logs are public."""
+    if any(c.get("date") == date for c in classes):
+        log.warning("  A forwarded note to %s a class on %s matches nothing "
+                    "on that day's schedule", kind, date)
 
 
 def apply_manual_events(classes, manual_events):
@@ -1464,8 +1476,10 @@ def apply_manual_events(classes, manual_events):
         ]
         removed = before - len(classes)
         if removed:
-            log.info("  Cancelled {} event(s) matching '{}' on {}".format(
-                removed, target, target_date))
+            log.info("  Cancelled {} class(es) on {} (forwarded note)".format(
+                removed, target_date))
+        else:
+            _warn_unmatched("cancel", target_date, classes)
 
     # Apply modifications
     for mod in modifies:
@@ -1475,6 +1489,9 @@ def apply_manual_events(classes, manual_events):
         if not target or not target_date:
             continue
 
+        if not any(c.get("date") == target_date and _names_match(target, c)
+                   for c in classes):
+            _warn_unmatched("change", target_date, classes)
         for cls in classes:
             if (cls.get("date") == target_date
                     and _names_match(target, cls)):
@@ -1504,8 +1521,8 @@ def apply_manual_events(classes, manual_events):
                 notes = mod.get("notes", "")
                 if notes:
                     cls["email_notes"] = notes
-                log.info("  Modified '{}' on {} -> {}".format(
-                    target, target_date, new_time or "updated"))
+                log.info("  Changed a class on {} (forwarded note)".format(
+                    target_date))
 
     # Apply additions (new events from email)
     for add_evt in adds:
@@ -1547,8 +1564,7 @@ def apply_manual_events(classes, manual_events):
             "is_manual": True,
         }
         classes.append(new_cls)
-        log.info("  Added email event: '{}' on {} at {}".format(
-            new_cls["name"], date, start_time))
+        log.info("  Added a forwarded event")  # hers: not in public logs
 
     return classes
 
@@ -1610,7 +1626,8 @@ def main():
     except SystemExit:
         raise
     except Exception as e:
-        log.exception("The sync crashed")
+        log.error("The sync crashed: %s\n%s", type(e).__name__,
+                  "".join(traceback.format_tb(e.__traceback__)))
         note_failures(["The whole sync: {}".format(type(e).__name__)],
                       crashed=True)
         sys.exit(1)
@@ -1697,7 +1714,7 @@ def sync():
             "({})".format(evt["cost"]) if evt.get("cost") else "(Free)"))
 
     if os.environ.get("GOOGLE_SERVICE_ACCOUNT_KEY"):
-        from gcal_sync import sync_to_google_calendar
+        from gcal_sync import SyncError, sync_to_google_calendar
         log.info("")
         log.info("=" * 60)
         log.info("Syncing to Google Calendar...")
@@ -1707,8 +1724,12 @@ def sync():
                                     class_coverage=class_coverage,
                                     appointments=appointments)
         except Exception as e:
-            log.exception("Google Calendar sync failed")
-            failures.append("Google Calendar sync: {}".format(e))
+            # Its own messages are safe to show; others can quote a
+            # forwarded email or the calendar's id (logs are public)
+            why = str(e) if isinstance(e, SyncError) else type(e).__name__
+            log.error("Google Calendar sync failed: %s\n%s", why,
+                      "".join(traceback.format_tb(e.__traceback__)))
+            failures.append("Google Calendar sync: {}".format(why))
     else:
         # Local/dev fallback: write an ICS file instead
         combined_ics, total_count = generate_combined_ics(

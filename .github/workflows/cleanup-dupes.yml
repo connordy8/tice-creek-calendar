@@ -60,7 +60,7 @@ jobs:
                       try:
                           svc.events().delete(calendarId=cal, eventId=dup['id']).execute()
                           deleted += 1
-                          print(f'Deleted duplicate: {dup.get(\"summary\", \"?\")} at {key[1]}')
+                          print(f'Deleted duplicate: {dup[\"id\"]}')  # no titles: public log
                       except Exception as ex:
                           print(f'Failed to delete {dup[\"id\"]}: {ex}')
 

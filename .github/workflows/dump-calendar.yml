@@ -1,5 +1,8 @@
 name: Dump Beth Calendar
 
+# Prints the events the bot put on her calendar. Her own entries and
+# forwarded appointments are only counted: anyone can read this log.
+
 on:
   workflow_dispatch:
 
@@ -53,8 +56,13 @@ jobs:
           print('=' * 60)
           print('BETH CALENDAR — NEXT 7 DAYS')
           print('=' * 60)
+          ours = ('be0ca1', 'be0cb2', 'be0cc3', 'ab00ce0d')  # gcal_sync.py
+          hers = 0
           for e in resp.get('items', []):
+              if not e['id'].startswith(ours):
+                  hers += 1
+                  continue
               dt = e.get('start', {}).get('dateTime', e.get('start', {}).get('date', ''))
               print(f'{dt:30s}  {e.get(\"summary\", \"(no title)\")}')
-          print(f'Total: {len(resp.get(\"items\", []))} events')
+          print(f'Total: {len(resp.get(\"items\", []))} events, {hers} of them her own (not shown)')
           "

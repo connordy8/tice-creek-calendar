@@ -25,6 +25,7 @@ from googleapiclient.discovery import build
 import gcal_sync
 from gcal_sync import (ALL_PREFIXES, AUTOBOOK_LATER, CLASS_EVENT_PREFIX,
                        PACIFIC, _event_start, _sig_words)
+from problems import private
 
 log = logging.getLogger("calendar_audit")
 
@@ -99,6 +100,14 @@ def _when(item):
     return s.strftime("%a %b %-d %-I:%M %p") if s else "(all day)"
 
 
+def _named(eid, item):
+    """When and what, for the public log; a forwarded appointment is
+    hers, so neither."""
+    if eid.startswith(gcal_sync.MANUAL_EVENT_PREFIX):
+        return "", "a forwarded appointment"
+    return _when(item) if item.get("start") else "", item.get("summary", eid)
+
+
 def simulate_sync(svc):
     """What would the next sync create/update/delete? (no writes)"""
     import scraper
@@ -127,7 +136,8 @@ def simulate_sync(svc):
             filtered, movies, concerts, config,
             class_coverage=coverage, appointments=appts)
     except Exception as e:
-        problem = str(e)
+        problem = str(e) if isinstance(e, gcal_sync.SyncError) \
+            else type(e).__name__
     errs = ["Tice Creek {}: {}".format(k, v) for k, v in errors.items()]
     if movies is None:
         errs.append("Rossmoor movies/concerts scrape failed")
@@ -140,7 +150,8 @@ def simulate_sync(svc):
 ALERT_TITLE = "Calendar problem"
 # Workflows that should be running on their own, and how long a gap
 # (hours) is worth a look even after keep_running.py's restarts
-WATCHED = {"autobook.yml": 6, "sync.yml": 8, "check-email.yml": 6}
+WATCHED = {"autobook.yml": 6, "sync.yml": 8, "check-email.yml": 6,
+           "overnight.yml": 26}
 
 
 def workflow_health(now, repo=None):
@@ -245,10 +256,14 @@ def audit(days):
     by_id = {i["id"]: i for i in items}
     for kind, kw in writes:
         body = kw.get("body") or by_id.get(kw.get("eventId"), {})
+        eid = kw.get("eventId") or body.get("id", "")
+        when, what = _named(eid, body)
+        if kind == "delete" and eid.startswith(CLASS_EVENT_PREFIX):
+            # Often because she booked that class herself
+            when, what = private((when, what), ("", "a class listing"))
         (notes if kind == "update" else issues).append(
             "Calendar out of date, next sync will {}: {} {}".format(
-            kind, _when(body) if body.get("start") else "",
-            body.get("summary", kw.get("eventId", ""))))
+            kind, when, what))
 
     # 2. Bookings vs calendar ✅
     booked = {k: v for k, v in state.items() if v.get("result") == "booked"
@@ -303,15 +318,16 @@ def audit(days):
     for (summ, when), dup in seen.items():
         if len(dup) > 1:
             issues.append("Duplicate event x{}: {} {}".format(
-                len(dup), when, summ))
+                len(dup), *_named(dup[0]["id"], dup[0])))
     for c in classes:
         s = _event_start(c)
         for b in beths:
             bs = _event_start(b)
             if bs and abs((bs - s).total_seconds()) <= 20 * 60 and (
                     _sig_words(c["summary"]) & _sig_words(b.get("summary"))):
-                issues.append("Listed twice (ours + her own entry): {} {}"
-                              .format(_when(c), c["summary"]))
+                issues.append("Listed twice (ours + her own entry): {}"
+                              .format(private("{} {}".format(
+                                  _when(c), c["summary"]), "a class")))
 
     # 5. Booking rules on what's booked
     per_day = defaultdict(list)
@@ -342,9 +358,9 @@ def audit(days):
                                    & _sig_words(b.get("summary"))):
                 continue
             if bs < e + buf and s < be + buf:
-                issues.append("Booked class overlaps another event: {} {} "
-                              "vs '{}' {}".format(_when(c), c["summary"],
-                                                  b.get("summary"), _when(b)))
+                issues.append("Booked class overlaps one of her own events"
+                              "{}".format(private(": {} {} vs {}".format(
+                                  _when(c), c["summary"], _when(b)), "")))
 
     counts = defaultdict(int)
     for i in ours:
@@ -374,12 +390,8 @@ def audit(days):
             _when(c), c["summary"], lines[1] if len(lines) > 1 else "?"))
     report = "\n".join(summary)
 
-    # Public log: same report with her own events' names blanked out
-    safe = report
-    for b in beths:
-        if b.get("summary"):
-            safe = safe.replace("'{}'".format(b["summary"]), "(one of her events)")
-    print(safe)
+    # This goes in a public log, so nothing above names her own events
+    print(report)
     print("Events: {}  bot-managed: {}  classes: {}  bookings: {}  "
           "problems: {}  fyi: {}".format(len(items), len(ours), len(classes),
                                           len(booked), len(issues),
@@ -387,7 +399,7 @@ def audit(days):
     summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_file:
         with open(summary_file, "a") as f:
-            f.write("```\n{}\n```\n".format(safe))
+            f.write("```\n{}\n```\n".format(report))
     return len(issues)
 
 

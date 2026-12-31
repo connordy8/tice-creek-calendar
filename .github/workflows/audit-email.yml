@@ -2,8 +2,9 @@ name: Audit Email Handler
 
 # Re-scan the last N emails (read or unread) in dry-run mode.
 # Does NOT mark them read, does NOT write manual_events.json.
-# Prints a decision table showing what the handler would do.
-# Use this to test classifier/extractor tuning on forwarded emails.
+# Prints a decision table showing what the handler would do, without
+# senders, titles or reasons: anyone can read this log. To see those, run
+# `python email_handler.py --audit 20` on your own computer.
 
 on:
   workflow_dispatch:
@@ -44,10 +45,3 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: python email_handler.py --audit ${{ inputs.count }}
 
-      - name: Upload audit log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: email-audit-log
-          path: email_audit.log
-          if-no-files-found: ignore

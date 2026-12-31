@@ -389,6 +389,19 @@ def build_manual_event(evt):
 # Sync
 # =========================================================================
 
+def _log_name(eid, summary):
+    """An event's title for the log or the state file, which anyone can
+    read: forwarded appointments are hers."""
+    return "a forwarded appointment" if eid.startswith(MANUAL_EVENT_PREFIX) \
+        else summary
+
+
+def _http(e):
+    """An HttpError for the log: its own text has the calendar's id."""
+    return "HTTP {} {}".format(getattr(e.resp, "status", "?"),
+                               getattr(e, "reason", "") or "").strip()
+
+
 def _category(eid, item):
     if eid.startswith(CLASS_EVENT_PREFIX):
         return "classes"
@@ -525,9 +538,9 @@ def sync_to_google_calendar(classes, movies, concerts, config,
     for cat, items, build_fn in builders:
         if cat == "classes" and items is not None:
             mine = [c for c in items if _beth_already_has(c, others)]
-            for c in mine:
-                log.info("  Beth already has {} on {} {}; not listing it"
-                         .format(c.get("name"), c.get("date"), c.get("time")))
+            if mine:
+                log.info("  Not listing {} class(es) Beth already has"
+                         .format(len(mine)))
             items = [c for c in items if c not in mine]
         if items is None:
             log.warning("  {}: source unavailable, leaving existing events "
@@ -540,7 +553,9 @@ def sync_to_google_calendar(classes, movies, concerts, config,
                 eid, body = build_fn(item)
             except Exception as e:
                 log.warning("  Skipping bad {} entry {}: {}".format(
-                    cat, item.get("title") or item.get("name"), e))
+                    cat, "" if cat == "appointments" else
+                    item.get("title") or item.get("name"), type(e).__name__
+                    if cat == "appointments" else e))
                 continue
             end = datetime.fromisoformat(body["end"]["dateTime"])
             if end < now:
@@ -577,11 +592,12 @@ def sync_to_google_calendar(classes, movies, concerts, config,
             updated += 1
         except HttpError as e:
             if e.resp.status in (403, 429):
-                raise SyncError("Calendar API refused writes ({}): {}"
-                                .format(e.resp.status, e))
+                raise SyncError("Calendar API refused writes ({})"
+                                .format(_http(e)))
+            name = _log_name(eid, body.get("summary"))
             log.warning("  Failed to write {} ({}): {}".format(
-                eid, body.get("summary"), e))
-            problems.append("write failed: {}".format(body.get("summary")))
+                eid, name, _http(e)))
+            problems.append("write failed: {}".format(name))
 
     # --- Delete what's no longer wanted (with guards) ---
     to_delete = {}
@@ -611,6 +627,7 @@ def sync_to_google_calendar(classes, movies, concerts, config,
         to_delete.setdefault(cat, []).append(eid)
 
     deleted = 0
+    listings = 0  # not named: one she booked herself also ends up here
     for cat, eids in to_delete.items():
         # Swapping events for replacements is fine; losing most of a
         # category with nothing to replace it is what a broken scrape
@@ -631,12 +648,17 @@ def sync_to_google_calendar(classes, movies, concerts, config,
                 gcal_api_call(service.events().delete,
                               calendarId=calendar_id, eventId=eid)
                 deleted += 1
+                if cat == "classes":
+                    listings += 1
+                    continue
                 log.info("  Removed ({}): {}".format(
-                    cat, existing[eid].get("summary", "")))
+                    cat, _log_name(eid, existing[eid].get("summary", ""))))
             except HttpError as e:
                 if e.resp.status in (404, 410):
                     continue
-                log.warning("  Failed to delete {}: {}".format(eid, e))
+                log.warning("  Failed to delete {}: {}".format(eid, _http(e)))
+    if listings:
+        log.info("  Removed (classes): {} listing(s)".format(listings))
 
     log.info("Sync complete: {} created, {} updated, {} deleted".format(
         created, updated, deleted))

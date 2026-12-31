@@ -145,6 +145,24 @@ def flight_rows(body):
     return {k: v.decode("utf-8", "replace") for k, v in rows.items()}
 
 
+def _resolve(v, rows, depth=0):
+    """The flight format puts repeated objects and long texts in rows of
+    their own and refers to them as "$2f": put them back."""
+    m = isinstance(v, str) and re.fullmatch(r"\$([0-9a-f]+)", v)
+    if m and m.group(1) in rows and depth < 10:
+        text = rows[m.group(1)]
+        try:
+            return _resolve(json.loads(text), rows, depth + 1) \
+                if text[:1] in ("[", "{") else text
+        except ValueError:
+            return text  # just a text that starts with a bracket
+    if isinstance(v, list):
+        return [_resolve(x, rows, depth + 1) for x in v]
+    if isinstance(v, dict):
+        return {k: _resolve(x, rows, depth + 1) for k, x in v.items()}
+    return v
+
+
 def class_reader(page):
     """How to ask the widget for other days: (action id, its token), the
     server call its own date strip makes. Both change whenever Mindbody
@@ -193,18 +211,7 @@ def read_days(url, reader, first, last, timeout=20):
     if not isinstance(raw, list):
         raise ScheduleError("fetchClasses answered in an unexpected shape")
 
-    def _resolve(v, depth=0):
-        m = isinstance(v, str) and re.fullmatch(r"\$([0-9a-f]+)", v)
-        if m and m.group(1) in rows and depth < 10:
-            text = rows[m.group(1)]
-            return _resolve(json.loads(text), depth + 1) \
-                if text[:1] in "[{" else text
-        if isinstance(v, list):
-            return [_resolve(x, depth + 1) for x in v]
-        if isinstance(v, dict):
-            return {k: _resolve(x, depth + 1) for k, x in v.items()}
-        return v
-    return [_resolve(c) for c in raw]
+    return [_resolve(c, rows) for c in raw]
 
 
 def parse_widget_html(page):
@@ -220,32 +227,17 @@ def parse_widget_html(page):
     if not isinstance(classes, list):
         raise ScheduleError("initialClasses has unexpected shape")
 
-    # The flight format de-duplicates repeated objects into separate
-    # rows ("2f:{...}") and references them as "$2f". Resolve those so
-    # e.g. staff entries come back as dicts, not "$2f" strings.
-    rows = {}
-
-    def _row(ref_id):
-        if ref_id not in rows:
-            m = re.search(r'(?:^|\n){}:(?=[\[{{])'.format(re.escape(ref_id)),
-                          payload)
-            rows[ref_id] = (decoder.raw_decode(payload, m.end())[0]
-                            if m else None)
-        return rows[ref_id]
-
-    def _resolve(v, depth=0):
-        if depth > 10:
-            return v
-        if isinstance(v, str) and re.fullmatch(r"\$[0-9a-f]+", v):
-            target = _row(v[1:])
-            return v if target is None else _resolve(target, depth + 1)
-        if isinstance(v, list):
-            return [_resolve(x, depth + 1) for x in v]
-        if isinstance(v, dict):
-            return {k: _resolve(x, depth + 1) for k, x in v.items()}
-        return v
-
-    return [_resolve(c) for c in classes]
+    # Staff are often references to other rows. flight_rows finds every
+    # row, also one that starts mid-line, after a text row (which is how
+    # Bob's name went missing from some Aquacise classes, Dec 2026).
+    try:
+        rows = flight_rows(payload.encode("utf-8"))
+    except Exception as e:
+        # The classes are still good, but for some instructors' names
+        log.warning("  Couldn't split the widget page into rows (%s)",
+                    type(e).__name__)
+        rows = {}
+    return [_resolve(c, rows) for c in classes]
 
 
 def _clean_text(s):

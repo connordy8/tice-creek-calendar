@@ -81,7 +81,7 @@ from zoneinfo import ZoneInfo
 
 import tice_schedule
 from problems import (check_alive, email_problems,  # noqa: F401
-                      mail_is_dead, open_problems, problem, resolved)
+                      mail_is_dead, open_problems, private, problem, resolved)
 
 log = logging.getLogger("autobook")
 
@@ -139,6 +139,7 @@ SAME_CLASS_MINUTES = 20
 WATCH_FROM = (3, 0)
 WATCH_RUSH = (7, 40)      # poll every 20s from here...
 WATCH_UNTIL = (8, 40)     # ...to here
+OPENING = (8, 0)
 WATCH_SLOW_SECONDS = 600  # before the rush, check every 10 min
 WATCH_FAST_SECONDS = 20
 # While sign-ups are opening, look only at the day that's opening, every
@@ -161,7 +162,8 @@ PEAK_MAX_SESSIONS = 8
 # not bookable: a stale copy from before they opened (seen for 10
 # minutes after 8:00, Dec 2026)
 STALE_MINUTES = 20
-# Note a problem if no 8 AM watch has run for this many days
+# Email Connor once no 8 AM watch has run this many mornings in a row
+# (one missed morning is only noted, and stays listed for a week)
 WATCH_MISSED_DAYS = 3
 
 # --- Mindbody's own wording (from the widget's text catalog, Oct 2026) ---
@@ -425,8 +427,9 @@ def merge_states(ours, theirs):
     newer one; problems and phone-only notes keep the newer record; the
     newer sign-in pause wins."""
     rank = {r: i for i, r in enumerate(
-        ("error", "unavailable", "phone-only", "blocked", "failed",
-         "maybe-booked", "booked-by-beth", "booked"))}
+        ("blocked", "failed", "maybe-booked", "booked-by-beth", "booked"))}
+    # The ones that may be tried again: the latest try counts
+    rank.update(dict.fromkeys(("error", "unavailable", "phone-only"), -0.5))
     key = lambda r: (rank.get(r.get("result"), -1), r.get("attempts", 0),
                      r.get("at", ""))
     out = {"bookings": dict(theirs["bookings"]),
@@ -498,6 +501,9 @@ def booked_class_ids(path=STATE_FILE):
 # =========================================================================
 # Choosing what to book (pure functions: see test_autobook.py)
 # =========================================================================
+
+# Why not, in the public log: the real reason can say what's on her calendar
+NOT_NOW = "not booking (the daily limits, or her calendar)"
 
 _GENERIC_WORDS = {"class", "club", "with", "and", "the", "for", "aqua",
                   "new", "apt"}
@@ -679,8 +685,13 @@ def _retry_ok(rec, now):
         return not _used_up(rec) and at <= (now - timedelta(
             minutes=ERROR_RETRY_MINUTES if rec["result"] == "error"
             else UNAVAILABLE_RETRY_MINUTES)).isoformat()
-    # booked / failed / maybe-booked / blocked / phone-only: never again
-    # (failed and maybe-booked are checked instead: verify_targets)
+    if rec.get("result") == "phone-only":
+        # Mindbody can change its mind (Aquacise, Dec 2026), so once its
+        # kind of class is due another try (phone_only), so is this one
+        return rec.get("at", "") <= (now - timedelta(
+            days=PHONE_ONLY_RECHECK_DAYS)).isoformat()
+    # booked / failed / maybe-booked / blocked: never again (failed and
+    # maybe-booked are checked instead: verify_targets)
     return False
 
 
@@ -697,7 +708,9 @@ def still_to_come(day_classes, date, rules, now, state, busy, types_taken):
                 c.get("bookable_online") is False or phone_only(state, c, now):
             continue
         rec = state["bookings"].get(c["mindbody_id"])
-        if rec and rec.get("result") in ("blocked", "phone-only"):
+        if rec and (rec.get("result") == "blocked" or
+                    rec.get("result") == "phone-only" and
+                    not _retry_ok(rec, now)):
             continue
         start, end = _dt(c["start_iso"]), _dt(c["end_iso"])
         if start.hour < rules["earliest_hour"] or start - now < timedelta(
@@ -774,8 +787,8 @@ def plan(classes, rules, now, state, events, only_id=None, within=None,
         types_taken = {t for t, _ in taken if t}
         count = len(taken)
         if count >= rules["max_per_day"]:
-            log.info("  %s: already has %d classes; booking nothing more",
-                     date, count)
+            log.info("  %s: %s", date, private(
+                "already has {} classes".format(count), NOT_NOW))
             continue
         for rule in rules["classes"]:
             ctype = rule["name"]
@@ -784,10 +797,12 @@ def plan(classes, rules, now, state, events, only_id=None, within=None,
             if not options:
                 continue
             if ctype in types_taken:
-                log.info("  %s: already has %s", date, ctype)
+                log.info("  %s: %s: %s", date, ctype, private(
+                    "she already has one", NOT_NOW))
                 continue
             if count >= rules["max_per_day"]:
-                log.info("  %s: %s is due but the day is full", date, ctype)
+                log.info("  %s: %s: %s", date, ctype, private(
+                    "due, but the day is full", NOT_NOW))
                 continue
             ahead = []
             if date > tomorrow and not only_id:
@@ -810,8 +825,9 @@ def plan(classes, rules, now, state, events, only_id=None, within=None,
             for _, c, reason in options:  # latest session first
                 start, end = _dt(c["start_iso"]), _dt(c["end_iso"])
                 if _overlaps(start, end, busy, rules["buffer_minutes"]):
-                    log.info("  %s %s %s: clashes with something on her "
-                             "calendar", date, c["time"], c["name"])
+                    log.info("  %s: %s: %s", date, ctype, private(
+                        "the {} one clashes with something on her calendar"
+                        .format(c["time"]), NOT_NOW))
                     continue
                 if _overlaps(start, end, [v for _, v in ahead],
                              rules["buffer_minutes"]):
@@ -2254,21 +2270,49 @@ def live_rules(current):
     return rules
 
 
+def _was_off(state, now):
+    """No run at all for days: someone had switched the bot off."""
+    ran = state.get("last_run", "")
+    return bool(ran) and ran <= (now.date() - timedelta(
+        days=WATCH_MISSED_DAYS)).isoformat()
+
+
+def note_missed_mornings(state, now):
+    """Note each morning since the last watch that had none, once (no
+    email: that's check_watch_health's). settle() clears it when the
+    classes that opened that morning are over."""
+    last = state.get("last_watch", "")
+    if not last or _was_off(state, now):
+        return
+    day = max(_dt(last).date(), now.date() - timedelta(days=7))
+    until = now.date() if now >= _at(now, WATCH_UNTIL) \
+        else now.date() - timedelta(days=1)
+    while day < until:
+        day += timedelta(days=1)
+        key = "missed-morning:" + day.isoformat()
+        if key not in state["problems"]:
+            opened = day + timedelta(days=tice_schedule.SIGNUP_DAYS_AHEAD)
+            problem(state, key, "Nothing was watching at 8 AM on {:%a %b} {}, "
+                    "so a class on {:%a %b} {} that filled then was missed"
+                    .format(day, day.day, opened, opened.day), now)
+
+
 def check_watch_health(state, now):
     """Note a problem if GitHub hasn't let an 8 AM watch run for a few
     days: popular classes are only caught then. (keep_running.py starts
-    a watch whenever any workflow runs early in the morning.)"""
+    a watch whenever any workflow runs early in the morning, and has
+    overnight.yml wait up to start one.)"""
     last, today = state.get("last_watch", ""), now.date().isoformat()
-    ran, state["last_run"] = state.get("last_run", ""), today
-    if not last or (ran and ran < (now.date() - timedelta(
-            days=WATCH_MISSED_DAYS)).isoformat()):
+    was_off, state["last_run"] = _was_off(state, now), today
+    if not last or was_off:
         # First run ever, or since someone switched the bot back on
         state["last_watch"] = today  # start counting
         resolved(state, "watch-missed")
         return
+    note_missed_mornings(state, now)
     if now < _at(now, WATCH_UNTIL):
         return
-    if last >= (now.date() - timedelta(days=WATCH_MISSED_DAYS)).isoformat():
+    if last > (now.date() - timedelta(days=WATCH_MISSED_DAYS)).isoformat():
         return
     problem(state, "watch-missed", "No 8 AM watch since {}: GitHub dropped "
             "every early-morning run, so classes that fill at the 8 AM "
@@ -2280,8 +2324,10 @@ def watch(args, state, rules):
     and every few seconds while sign-ups open (PEAK), when only the
     opening day is read, with a full check once a minute."""
     log.info("Watching until %02d:%02d Pacific", *WATCH_UNTIL)
-    state["last_watch"] = _now().date().isoformat()
-    resolved(state, "watch-missed")
+    note_missed_mornings(state, _now())
+    if _now() < _at(_now(), OPENING):  # later, it's too late to count
+        state["last_watch"] = _now().date().isoformat()
+        resolved(state, "watch-missed")
     unpushed = False
     rush = {"released": set(), "sessions": 0, "reads": 0, "misses": 0}
     rules_checked = full_check = time.monotonic()
@@ -2345,6 +2391,9 @@ def settle(state, now=None):
     now = now or _now()
     for key in list(open_problems(state)):
         kind, _, cid = key.partition(":")
+        if kind == "missed-morning" and cid < (now.date() - timedelta(
+                days=tice_schedule.SIGNUP_DAYS_AHEAD)).isoformat():
+            resolved(state, key, now)
         rec = state["bookings"].get(cid)
         if kind in ("book", "unsure") and (
                 rec is None or _dt(rec["start"]) < now):
@@ -2406,9 +2455,11 @@ def main():
     # stays green: a red run makes GitHub email Connor every time.
     # email_problems tells him, once, when it's really broken.
     try:
-        rules = load_rules()
+        # GitHub starts a queued run even after someone turned booking
+        # off, so look again (there's one behind every morning watch)
+        rules = live_rules(load_rules())
         if not rules["classes"] or not rules.get("enabled", True):
-            log.info("Auto-booking is turned off in config.yaml.")
+            log.info("Auto-booking is turned off")
             if state.get("last_watch") or open_problems(state):
                 state["last_watch"] = ""  # start counting when it's back
                 for key in list(open_problems(state)):

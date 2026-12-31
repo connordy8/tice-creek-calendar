@@ -1,0 +1,50 @@
+name: Overnight Handoff
+
+# Makes sure someone's up for the 8 AM sign-up opening. GitHub's
+# scheduler drops most runs here, and on some nights all of them (Dec 28
+# 2026: nothing from 2:09 AM to 12:47 PM). So this waits from the
+# evening until 3 AM Pacific, then starts the booker's morning watch
+# (autobook.yml) plus a second run queued behind it in case the first
+# dies: see overnight() in keep_running.py.
+#
+# keep_running.py, the last step of every other workflow, starts this
+# from 9:20 PM on whenever none is going; the schedule below is a second
+# way in. It has its own concurrency group, so it holds nothing up.
+# Cost: $0 (public repo).
+
+on:
+  schedule:
+    - cron: "13,28,43,58 5-10 * * *"   # 9:13 PM-2:58 AM PST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write   # start autobook.yml
+
+concurrency:
+  group: overnight
+  cancel-in-progress: false
+
+env:
+  TZ: America/Los_Angeles
+
+jobs:
+  overnight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      # Only to read config.yaml's off switch; the booker reads it too
+      - run: pip install -q pyyaml || true
+      # A failure shows on the step (calendar_audit.py lists it) but
+      # doesn't turn the run red, which would make GitHub email Connor
+      - name: Wait for 3 AM, then start the 8 AM watch
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python keep_running.py --overnight

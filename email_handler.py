@@ -31,11 +31,24 @@ from difflib import SequenceMatcher
 from email.header import decode_header
 from pathlib import Path
 
+from problems import private as _private
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
 )
 log = logging.getLogger(__name__)
+
+
+
+def _hhmm(text):
+    """"9:45" -> "09:45", which is all datetime.fromisoformat reads (one
+    bad time would stop the whole calendar sync); "" if it isn't a time."""
+    try:
+        return datetime.strptime(str(text).strip(), "%H:%M").strftime("%H:%M")
+    except ValueError:
+        return ""
+
 
 # -------------------------------------------------------------------------
 # Modes
@@ -644,11 +657,11 @@ confident enough to auto-apply.",
                         ),
                     )
                 log.warning("  REVIEW (conf={:.2f}): {} — {}"
-                            .format(conf, title, reason))
+                            .format(conf, _private(title), _private(reason)))
             else:
                 row["decision"] = "dropped"
                 log.info("  dropped ({:.2f}): {} — {}"
-                         .format(conf, title, reason))
+                         .format(conf, _private(title), _private(reason)))
             decision_rows.append(row)
             continue
 
@@ -662,12 +675,14 @@ confident enough to auto-apply.",
             "type": act,
             "title": title,
             "date": date,
-            "start_time": start_time,
-            "end_time": action.get("end_time", ""),
+            "start_time": _hhmm(start_time),
+            "end_time": _hhmm(action.get("end_time") or ""),
             "location": action.get("location", ""),
             "notes": action.get("notes", ""),
-            "source": action.get("source_email",
-                                 email_data.get("from", "")),
+            # A name, never an address: this file is public
+            "source": re.sub(r"\s*<?[^\s<>]+@[^\s<>]+>?", "", str(
+                action.get("source_email") or
+                email_data.get("from", ""))).strip(),
             "confidence": conf,
             "created": now_str,
         }
@@ -677,7 +692,8 @@ confident enough to auto-apply.",
 
         if is_duplicate(existing_events, new_event):
             row["decision"] = "duplicate-skip"
-            log.info("  skipped duplicate: {} on {}".format(title, date))
+            log.info("  skipped duplicate: {}".format(
+                _private("{} on {}".format(title, date))))
             decision_rows.append(row)
             continue
 
@@ -685,8 +701,9 @@ confident enough to auto-apply.",
         decision_rows.append(row)
         existing_events.append(new_event)
         applied += 1
-        log.info("  APPLIED {} (conf={:.2f}): {} on {} at {}"
-                 .format(act.upper(), conf, title, date, start_time))
+        log.info("  APPLIED {} (conf={:.2f}): {}".format(
+            act.upper(), conf, _private("{} on {} at {}".format(
+                title, date, start_time))))
 
     return existing_events, applied
 
@@ -705,13 +722,13 @@ def _format_audit_table(rows):
     out.append("-" * 140)
     for r in rows:
         out.append("{:<40} {:<8} {:<30} {:<10} {:>5.2f} {:<16} {}".format(
-            (r.get("email_from") or "")[:38],
+            _private((r.get("email_from") or "")[:38]),
             r.get("action") or "",
-            (r.get("title") or "")[:28],
-            r.get("date") or "",
+            _private((r.get("title") or "")[:28]),
+            _private(r.get("date") or ""),
             r.get("confidence") or 0,
             r.get("decision") or "",
-            (r.get("gate_reason") or "")[:60],
+            _private((r.get("gate_reason") or "")[:60]),
         ))
     return "\n".join(out)
 
@@ -768,8 +785,8 @@ def main():
 
     for em in emails:
         log.info("")
-        log.info("=> {} | {}".format(
-            em["from"][:50], em["subject"][:60]))
+        log.info("=> {}".format(_private("{} | {}".format(
+            em["from"][:50], em["subject"][:60]))))
 
         # Stage 1: classify
         verdict = classify_email(client, em)
@@ -777,7 +794,7 @@ def main():
             retry_later.append(em)
             continue
         log.info("   classifier: relevant={}  reason={}".format(
-            verdict["relevant"], verdict["reason"]))
+            verdict["relevant"], _private(verdict["reason"])))
 
         if not verdict["relevant"]:
             decision_rows.append({
@@ -846,7 +863,7 @@ def main():
 
     if DRY_RUN:
         log.info("[DRY RUN] state NOT modified.")
-        print(json.dumps(decision_rows, indent=2, default=str))
+        print(_private(json.dumps(decision_rows, indent=2, default=str)))
         return
 
     save_manual_events(events)
@@ -858,7 +875,8 @@ def main():
         log.error("{} email(s) hit Claude API errors and were left unread "
                   "for the next run: {}".format(
                       len(retry_later),
-                      "; ".join(e["subject"][:60] for e in retry_later)))
+                      _private("; ".join(e["subject"][:60]
+                                         for e in retry_later))))
         sys.exit(1)
     log.info("Done.")
 

@@ -31,7 +31,11 @@ jobs:
           from google.oauth2 import service_account
           from googleapiclient.discovery import build
 
-          keyword = '${{ inputs.keyword }}'.lower()
+          # Read here, not pasted in: GitHub prints the script it runs,
+          # and anyone can read this log
+          keyword = json.load(open(os.environ['GITHUB_EVENT_PATH']))[
+              'inputs']['keyword'].strip().lower()
+          assert keyword, 'no keyword'  # it would match everything
           creds = service_account.Credentials.from_service_account_info(
               json.loads(os.environ['GOOGLE_SERVICE_ACCOUNT_KEY']),
               scopes=['https://www.googleapis.com/auth/calendar'])
@@ -54,9 +58,9 @@ jobs:
                   try:
                       svc.events().delete(calendarId=cal, eventId=e['id']).execute()
                       deleted += 1
-                      print(f'Deleted: {e.get(\"summary\", \"?\")}')
+                      print(f'Deleted: {e[\"id\"]}')  # no titles: public log
                   except Exception as ex:
                       print(f'Failed: {ex}')
 
-          print(f'Removed {deleted} events matching \"{keyword}\"')
+          print(f'Removed {deleted} events')
           "

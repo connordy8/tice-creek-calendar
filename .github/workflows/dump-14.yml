@@ -32,7 +32,13 @@ jobs:
               timeMin=start.isoformat(),
               timeMax=(now+timedelta(days=14)).isoformat(),
               maxResults=500, singleEvents=True, orderBy='startTime').execute()
+          # Her own entries are only counted: anyone can read this log
+          ours = ('be0ca1', 'be0cb2', 'be0cc3', 'ab00ce0d')  # gcal_sync.py
+          hers = 0
           for e in resp.get('items',[]):
+              if not e['id'].startswith(ours):
+                  hers += 1
+                  continue
               dt = e.get('start',{}).get('dateTime', e.get('start',{}).get('date',''))
               print(f'{dt:30s}  {e.get(\"summary\",\"\")}')
-          print(f'Total: {len(resp.get(\"items\",[]))}')"
+          print(f'Total: {len(resp.get(\"items\",[]))}, {hers} of them her own (not shown)')"

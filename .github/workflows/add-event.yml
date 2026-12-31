@@ -48,15 +48,18 @@ jobs:
               scopes=['https://www.googleapis.com/auth/calendar'])
           svc = build('calendar', 'v3', credentials=creds, cache_discovery=False)
 
+          # Read here, not pasted in: GitHub prints the script it runs,
+          # and anyone can read this log
+          i = json.load(open(os.environ['GITHUB_EVENT_PATH']))['inputs']
           body = {
-              'summary': '${{ inputs.summary }}',
-              'location': '${{ inputs.location }}',
+              'summary': i['summary'],
+              'location': i.get('location', ''),
               'start': {
-                  'dateTime': '${{ inputs.date }}T${{ inputs.start_time }}:00',
+                  'dateTime': i['date'] + 'T' + i['start_time'] + ':00',
                   'timeZone': 'America/Los_Angeles',
               },
               'end': {
-                  'dateTime': '${{ inputs.date }}T${{ inputs.end_time }}:00',
+                  'dateTime': i['date'] + 'T' + i['end_time'] + ':00',
                   'timeZone': 'America/Los_Angeles',
               },
               'colorId': '2',
@@ -67,6 +70,5 @@ jobs:
               body=body,
           ).execute()
 
-          print('Created: {} at {}'.format(body['summary'], body['start']['dateTime']))
           print('Event ID: {}'.format(event.get('id', '')))
           "

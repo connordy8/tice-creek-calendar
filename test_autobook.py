@@ -557,10 +557,68 @@ def test_watch_health_notes_a_problem_only_after_days_without_a_watch():
     st["last_watch"] = ""
     ab.check_watch_health(st, datetime(2026, 10, 20, 12, 0))
     assert st["last_watch"] == "2026-10-20" and not st["problems"]
+    ab.check_watch_health(st, datetime(2026, 10, 22, 12, 0))
+    assert "watch-missed" not in st["problems"]
+    ab.check_watch_health(st, datetime(2026, 10, 23, 8, 39))
+    assert "watch-missed" not in st["problems"]
     ab.check_watch_health(st, datetime(2026, 10, 23, 12, 0))
+    assert "watch-missed" in ab.open_problems(st)     # 3 mornings
+
+
+def test_one_missed_morning_is_noted_for_a_week_without_an_email():
+    from problems import to_email
+    st = state()
+    st["last_watch"] = "2026-12-27"
+    ab.check_watch_health(st, datetime(2026, 12, 28, 8, 30))
+    assert not st["problems"]                         # not over yet
+    noon = datetime(2026, 12, 28, 12, 47)
+    ab.check_watch_health(st, noon)
+    key = "missed-morning:2026-12-28"
+    assert list(st["problems"]) == [key]
+    assert "Mon Jan 4" in st["problems"][key]["message"]
+    ab.check_watch_health(st, noon + timedelta(hours=1))
+    assert st["problems"][key]["count"] == 1          # noted once
+    assert to_email(st, noon + timedelta(days=2)) == []
+    # it stays listed until the classes it was about are over
+    ab.settle(st, datetime(2027, 1, 4, 12, 0))
+    assert key in ab.open_problems(st)
+    ab.settle(st, datetime(2027, 1, 5, 12, 0))
+    assert not ab.open_problems(st)
+    # days when nothing ran at all are noted by the next run
+    st = state()
+    st["last_watch"] = "2026-12-27"
+    ab.note_missed_mornings(st, datetime(2026, 12, 30, 3, 5))
+    assert sorted(st["problems"]) == ["missed-morning:2026-12-28",
+                                      "missed-morning:2026-12-29"]
+    # switched off (or never started): nothing was missed, and no email
+    st = state()
+    st["last_watch"] = ""
+    ab.note_missed_mornings(st, noon)
     assert not st["problems"]
-    ab.check_watch_health(st, datetime(2026, 10, 24, 12, 0))
-    assert list(ab.open_problems(st)) == ["watch-missed"]
+    for days in (3, 4, 10):
+        st = state()
+        st["last_watch"] = st["last_run"] = (
+            noon - timedelta(days=days)).date().isoformat()
+        ab.note_missed_mornings(st, noon)
+        ab.check_watch_health(st, noon)
+        assert not st["problems"] and st["last_watch"] == "2026-12-28", days
+
+
+def test_a_watch_that_starts_after_8_isnt_that_mornings_watch():
+    saved = ab._now, ab.watching_now
+    try:
+        for hm, counts in [((3, 5), True), ((7, 59), True), ((8, 0), False),
+                           ((8, 35), False)]:
+            now = datetime(2026, 12, 28, *hm)
+            ab._now, ab.watching_now = lambda: now, lambda n: False
+            st = state()
+            st["last_watch"], st["last_run"] = "2026-12-27", "2026-12-27"
+            ab.watch(None, st, RULES)
+            assert (st["last_watch"] == "2026-12-28") == counts, hm
+            ab.check_watch_health(st, datetime(2026, 12, 28, 12, 0))
+            assert bool(ab.open_problems(st)) == (not counts), hm
+    finally:
+        ab._now, ab.watching_now = saved
 
 
 def test_merge_states_keeps_both_runs_records():
@@ -595,6 +653,12 @@ def test_merge_states_keeps_both_runs_records():
     m = ab.merge_states(state(c=dict(booked(c, "error"), attempts=3)),
                         state(c=dict(booked(c, "error"), attempts=1)))
     assert m["bookings"]["c"]["attempts"] == 3
+    # of those that may be tried again, the latest try counts
+    old = dict(booked(c, "phone-only"), attempts=1, at="2026-10-12T08:00")
+    new = dict(booked(c, "error"), attempts=2, at="2026-10-19T08:00")
+    for ours, theirs in [(old, new), (new, old)]:
+        assert ab.merge_states(state(c=ours), state(c=theirs))[
+            "bookings"]["c"]["result"] == "error"
 
 
 # --- state + sign-in pause -------------------------------------------------
@@ -838,9 +902,15 @@ def test_phone_only_kind_is_tried_again_after_a_few_days():
             "status": "phone-only",
             "checked": (NOW - timedelta(days=days)).isoformat()}
         assert set(ids(plan([aq, zu], st))) == expect, days
-    # a class Mindbody refused isn't retried by itself
-    st = state(**{aq["mindbody_id"]: booked(aq, "phone-only")})
-    assert ids(plan([aq], st)) == []
+    # so is the very class Mindbody refused, and no sooner (Posture, Dec
+    # 29 2026, was given up on for good with 7 spots left)
+    for days, expect in [(wait - 1, []), (wait + 1, [aq["mindbody_id"]])]:
+        at = (NOW - timedelta(days=days)).isoformat()
+        st = state(**{aq["mindbody_id"]: dict(booked(aq, "phone-only"),
+                                              at=at)})
+        assert ids(plan([aq], st)) == expect, days
+        kept = ab.still_to_come([aq], aq["date"], RULES, NOW, st, [], set())
+        assert bool(kept) == bool(expect), days
 
 
 def test_outcomes_are_recorded():
@@ -1243,6 +1313,246 @@ def test_keep_running_restarts_what_github_dropped():
     assert not kr.overdue("sync.yml", at("12:00"), [run("2026-12-09T09:00")])
     assert kr.overdue("check-email.yml", at("12:00"),
                       [run("2026-12-09T09:30")])
+    # one overnight run waits up from 9:20 PM to 3 AM
+    for hm, up in [("21:19", 0), ("21:20", 1), ("23:59", 1), ("00:00", 1),
+                   ("02:59", 1), ("03:00", 0), ("12:00", 0)]:
+        assert bool(kr.overdue("overnight.yml", at(hm), [])) == bool(up), hm
+    assert not kr.overdue("overnight.yml", at("02:00"), [
+        run("2026-12-08T21:30", status="in_progress")])
+    assert kr.overdue("overnight.yml", at("02:00"), [    # it died
+        run("2026-12-08T21:30", conclusion="failure")])
+
+
+def _night(start, github=None, limit=None):
+    """Run keep_running.overnight() from `start` with a pretend clock and
+    GitHub. github(clock, runs, started): changes runs as time passes.
+    Returns (when it ended, [(when, workflow started)])."""
+    import keep_running as kr
+    clock = [datetime.fromisoformat(start)]
+    t0 = clock[0]
+    runs, started = [], []
+
+    def gh(*args):
+        if args[0] == "api":
+            return "active" if ".state" in args else \
+                "    - cron: x" if "autobook.yml" in args[1] else RULES_YAML
+        if args[:2] == ("run", "list"):
+            if github:
+                github(clock[0], runs, started)
+            return json.dumps(runs)
+        assert args[:2] == ("workflow", "run"), args
+        started.append((clock[0], args[2]))
+        if args[2] == "autobook.yml":
+            assert "mode=auto" in args
+            runs.append({"status": "queued", "event": "workflow_dispatch",
+                         "conclusion": "", "createdAt": ""})
+        return ""
+
+    def sleep(seconds):
+        assert 0 < seconds <= 600
+        clock[0] += timedelta(seconds=seconds)
+        if runs and not any(r["status"] == "in_progress" for r in runs):
+            waiting = [r for r in runs if r["status"] == "queued"]
+            if waiting:
+                waiting[0]["status"] = "in_progress"
+
+    class Time:
+        monotonic = staticmethod(lambda: (clock[0] - t0).total_seconds())
+    Time.sleep = staticmethod(sleep)
+    saved = kr._gh, kr._now, kr.time, kr.OVERNIGHT_MINUTES
+    kr._gh, kr._now, kr.time = gh, lambda: clock[0], Time
+    kr.OVERNIGHT_MINUTES = limit or kr.OVERNIGHT_MINUTES
+    try:
+        kr.overnight("o/r")
+    finally:
+        kr._gh, kr._now, kr.time, kr.OVERNIGHT_MINUTES = saved
+    return clock[0], started
+
+
+def test_overnight_run_starts_the_morning_watch():
+    three = datetime(2026, 12, 28, 3, 0)
+    # from the start of its window, across midnight, and just before 3
+    for start in ("2026-12-27T21:21", "2026-12-28T00:05",
+                  "2026-12-28T02:59:30"):
+        end, started = _night(start)
+        # the watch at 3:00, and a spare queued behind it
+        assert [w for _, w in started] == ["autobook.yml"] * 2, started
+        assert started[0][0] == three
+        assert end - three < timedelta(minutes=8)
+
+    # GitHub's own schedule already started one: only add the spare
+    def up(clock, runs, started):
+        if not runs:
+            runs.append({"status": "in_progress", "event": "schedule",
+                         "conclusion": "", "createdAt": ""})
+    assert len(_night("2026-12-28T01:00", up)[1]) == 1
+
+    # a short check that began at 2:58 isn't the watch: once it's over,
+    # the queued run is, and it gets a spare too
+    def short(clock, runs, started):
+        if not runs:
+            runs.append({"status": "in_progress", "event": "schedule",
+                         "conclusion": "", "createdAt": "short"})
+        if clock >= three + timedelta(minutes=3) and \
+                runs[0]["createdAt"] == "short":
+            runs[0].update(status="completed", createdAt="")
+            runs[1]["status"] = "in_progress"
+    assert len(_night("2026-12-28T01:00", short)[1]) == 2
+
+    # GitHub's API fails for a while: it keeps trying
+    def down(clock, runs, started):
+        if clock < three + timedelta(minutes=30):
+            raise OSError("502")
+    end, started = _night("2026-12-28T01:00", down)
+    assert len(started) == 2 and end <= three + timedelta(minutes=60)
+
+    # ...also when it began too early to have much time left at 3
+    end, started = _night("2026-12-27T21:21", down)
+    assert started[-1][1] == "overnight.yml", started
+
+    # out of time before 3 AM (the clocks go back): hand over to another
+    end, started = _night("2026-12-27T21:21", limit=200)
+    assert started == [(end, "overnight.yml")]
+    # not at night, or booking switched off: nothing
+    assert _night("2026-12-28T12:00")[1] == []
+    import keep_running as kr
+    saved, kr._booker_is_off = kr._booker_is_off, lambda repo: True
+    try:
+        assert _night("2026-12-28T01:00")[1] == []
+    finally:
+        kr._booker_is_off = saved
+
+
+def test_overnight_run_respects_every_off_switch():
+    import keep_running as kr
+    on = {"state": "active", "config.yaml": RULES_YAML,
+          "autobook.yml": "on:\n  schedule:\n    - cron: '1 * * * *'\n"}
+    for change, off in [
+            ({}, False), ({"state": "disabled_manually"}, True),
+            ({"config.yaml": RULES_YAML.replace("enabled: true",
+                                                "enabled: false")}, True),
+            ({"autobook.yml": "on:\n  #  - cron: '1 * * * *'\n"}, True)]:
+        github = dict(on, **change)
+        saved, kr._gh = kr._gh, lambda *a: github[
+            "state" if ".state" in a else a[1].split("/")[-1]]
+        try:
+            assert kr._booker_is_off("o/r") == off, change
+        finally:
+            kr._gh = saved
+
+
+def test_overnight_job_fits_githubs_limit():
+    import keep_running as kr
+    import yaml
+    text = Path(".github/workflows/overnight.yml").read_text()
+    limit = yaml.safe_load(text)["jobs"]["overnight"]["timeout-minutes"]
+    waits = (24 + kr.MORNING[0][0] - kr.NIGHT_FROM[0]) * 60 + \
+        kr.MORNING[0][1] - kr.NIGHT_FROM[1]
+    assert waits + 5 <= kr.OVERNIGHT_MINUTES <= limit - 5 <= 355
+
+
+def test_booking_switch_is_read_from_text_too():
+    import keep_running as kr
+    assert kr.booking_switched_on(text=RULES_YAML)
+    assert not kr.booking_switched_on(
+        text=RULES_YAML.replace("enabled: true", "enabled: false"))
+
+
+# --- Dec 30 2026: organizer's notes, instructors' names, public logs ----
+
+def test_organizers_notes_reach_the_club_class_only():
+    import scraper
+    day = "2026-12-31"
+    club = dict(cls("CLUB: Zumba", date=day, time="09:45", club=True),
+                display_name="Zumba Club")
+    zumba = dict(cls("Zumba", date=day, time="13:00"), display_name="Zumba")
+    note = {"type": "cancel", "date": day, "start_time": "09:45",
+            "original_class": "carol's zumba club"}
+    left = lambda n: [c["name"] for c in scraper.apply_manual_events(
+        [dict(club), dict(zumba)], [n])]
+    assert left(note) == ["Zumba"]
+    assert left(dict(note, original_class="zumba club")) == ["Zumba"]
+    assert left(dict(note, date="2027-01-07")) == ["CLUB: Zumba", "Zumba"]
+    assert left(dict(note, original_class="carol's ujam club")) == \
+        ["CLUB: Zumba", "Zumba"]
+    out = scraper.apply_manual_events([dict(club), dict(zumba)], [
+        dict(note, type="modify", notes="Liz is teaching")])
+    assert [c.get("email_notes") for c in out] == ["Liz is teaching", None]
+
+
+def test_instructor_rows_are_found_after_a_text_row():
+    import tice_schedule as ts
+    classes = [{"id": "a", "staff": ["$2f"], "description": "$30"},
+               {"id": "b", "staff": "$31", "description": "$32"}]
+    note, odd = "Bring water\nand a caf\u00e9 towel", "[pool] level 2"
+    payload = '1:{"initialClasses":' + json.dumps({"classes": classes}) + \
+        '}\n30:T%x,%s' % (len(note.encode()), note) + \
+        '2f:{"displayLabel":"Bob Huff"}\n' + \
+        '32:T%x,%s' % (len(odd), odd) + '31:["$2f"]\n'
+    page = '<script>self.__next_f.push([1,{}])</script>'.format(
+        json.dumps(payload))
+    a, b = ts.parse_widget_html(page)
+    assert a["staff"] == b["staff"] == [{"displayLabel": "Bob Huff"}]
+    assert a["description"] == note and b["description"] == odd
+
+
+def test_public_logs_say_nothing_about_emails_or_her_appointments():
+    import logging
+    import email_handler as eh
+    import gcal_sync
+    seen = []
+
+    class Keep(logging.Handler):
+        def emit(self, record):
+            seen.append(record.getMessage())
+    h = Keep()
+    logging.getLogger("email_handler").addHandler(h)
+    day = (datetime.now() + timedelta(days=5)).strftime("%Y-%m-%d")
+    em = {"from": "Pat Secret <pat@secret.org>", "subject": "Dr Secret"}
+    acts = [dict(action="add", title="Secret appt", date=day,
+                 start_time="10:00", confidence=c) for c in (.95, .95, .7, .2)]
+    saved, saved_alert = os.environ.get("GITHUB_ACTIONS"), eh._alert
+    eh._alert = lambda *a, **k: None
+    try:
+        os.environ["GITHUB_ACTIONS"] = "true"
+        rows = []
+        events, n = eh.apply_actions([], acts, em, rows)
+        text = "\n".join(seen) + eh._format_audit_table(rows)
+        assert n == 1 and len(seen) == 4 and "ecret" not in text, text
+        assert events[0]["source"] == "Pat Secret"      # no address
+        os.environ.pop("GITHUB_ACTIONS")
+        assert "Secret appt" in eh._format_audit_table(rows)
+    finally:
+        eh._alert = saved_alert
+        logging.getLogger("email_handler").removeHandler(h)
+        os.environ.pop("GITHUB_ACTIONS", None)
+        if saved is not None:
+            os.environ["GITHUB_ACTIONS"] = saved
+    # a time like "9:45" would stop the whole sync
+    assert eh._hhmm("9:45") == "09:45" and eh._hhmm("noon") == ""
+
+    # why a class isn't booked can give away what's on her calendar
+    seen.clear()
+    logging.getLogger("autobook").addHandler(h)
+    level = logging.getLogger("autobook").level
+    logging.getLogger("autobook").setLevel(logging.INFO)
+    try:
+        os.environ["GITHUB_ACTIONS"] = "true"
+        hers = [{"start": datetime(2026, 10, 20, 13), "all_day": False,
+                 "end": datetime(2026, 10, 20, 14), "summary": "Dr Secret"},
+                {"start": datetime(2026, 10, 20, 16), "all_day": False,
+                 "end": datetime(2026, 10, 20, 17), "summary": "Mat Yoga"}]
+        plan([cls(), cls("Mat Yoga", time="18:00")], events=hers)
+        assert len(seen) == 2 and all(ab.NOT_NOW in s for s in seen), seen
+    finally:
+        logging.getLogger("autobook").removeHandler(h)
+        logging.getLogger("autobook").setLevel(level)
+        os.environ.pop("GITHUB_ACTIONS", None)
+        if saved is not None:
+            os.environ["GITHUB_ACTIONS"] = saved
+    assert "ecret" not in gcal_sync._log_name(
+        gcal_sync.MANUAL_EVENT_PREFIX + "1", "Secret appt")
+    assert gcal_sync._log_name("be0ca11", "A movie") == "A movie"
 
 
 def main():
